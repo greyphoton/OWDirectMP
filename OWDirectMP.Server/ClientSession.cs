@@ -1,0 +1,100 @@
+using System.Net;
+using System.Net.Sockets;
+using System.Threading.Channels;
+using OWDirectMP.Shared;
+
+namespace OWDirectMP.Server;
+
+public sealed class ClientSession : IAsyncDisposable
+{
+    private readonly TcpClient _client;
+    private readonly NetworkStream _stream;
+    private readonly Channel<byte[]> _sendQueue;
+    private readonly CancellationTokenSource _cts = new();
+    private Task? _sendTask;
+    private int _disposed;
+
+    public uint PlayerId { get; }
+    public string PlayerName { get; private set; } = string.Empty;
+    public bool IsJoined { get; private set; }
+    public EndPoint? RemoteEndPoint => _client.Client.RemoteEndPoint;
+    public DateTime LastSeenUtc { get; private set; } = DateTime.UtcNow;
+
+    public ClientSession(uint playerId, TcpClient client)
+    {
+        PlayerId = playerId;
+        _client = client;
+        _client.NoDelay = true;
+        _stream = _client.GetStream();
+        _sendQueue = Channel.CreateBounded<byte[]>(new BoundedChannelOptions(256)
+        {
+            FullMode = BoundedChannelFullMode.DropOldest,
+            SingleReader = true,
+            SingleWriter = false
+        });
+    }
+
+    public void MarkJoined(string playerName)
+    {
+        PlayerName = playerName;
+        IsJoined = true;
+        Touch();
+    }
+
+    public void Touch() => LastSeenUtc = DateTime.UtcNow;
+
+    public void StartSendLoop()
+    {
+        _sendTask = Task.Run(SendLoopAsync);
+    }
+
+    public void EnqueueSend(byte[] framedPacket)
+    {
+        if (Volatile.Read(ref _disposed) != 0)
+            return;
+
+        _sendQueue.Writer.TryWrite(framedPacket);
+    }
+
+    public Task<FramedPacket?> ReadFrameAsync(CancellationToken ct)
+    {
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _cts.Token);
+        return PacketSerializer.ReadFrameAsync(_stream, linked.Token);
+    }
+
+    private async Task SendLoopAsync()
+    {
+        try
+        {
+            await foreach (byte[] packet in _sendQueue.Reader.ReadAllAsync(_cts.Token))
+            {
+                await _stream.WriteAsync(packet, _cts.Token);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception)
+        {
+            // Connection dropped during send; receive loop / timeout handles cleanup.
+        }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+            return;
+
+        _sendQueue.Writer.TryComplete();
+        _cts.Cancel();
+
+        try { _client.Close(); } catch { }
+
+        if (_sendTask != null)
+        {
+            try { await _sendTask; } catch { }
+        }
+
+        _cts.Dispose();
+    }
+}

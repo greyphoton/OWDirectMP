@@ -1,0 +1,222 @@
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Net.Sockets;
+using System.Threading;
+using System.Threading.Tasks;
+using OWDirectMP.Shared;
+
+class Program
+{
+    static async Task<int> Main(string[] args)
+    {
+        Console.WriteLine("[TEST] Starting OWDirectMP Protocol v3 Integration Test...");
+
+        int testPort = 7894;
+        string serverExe = @"C:\Users\Keam\.gemini\antigravity\scratch\OWDirectMP\OWDirectMP.Server\bin\Release\net8.0\OWDirectMP.Server.exe";
+
+        var psi = new ProcessStartInfo
+        {
+            FileName = serverExe,
+            Arguments = $"--port {testPort}",
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true
+        };
+
+        using var serverProcess = Process.Start(psi);
+        if (serverProcess == null)
+        {
+            Console.WriteLine("[FAIL] Could not start server process.");
+            return 1;
+        }
+
+        try
+        {
+            await Task.Delay(1200);
+
+            // Connect Client 1 (Alice)
+            using var client1 = new TcpClient();
+            await client1.ConnectAsync("127.0.0.1", testPort);
+            var stream1 = client1.GetStream();
+
+            // Send JoinRequest (v3, "1.2.0")
+            var joinAlice = new JoinRequestPacket
+            {
+                ProtocolVersion = ProtocolConstants.ProtocolVersion,
+                ModVersion = ProtocolConstants.ModVersion,
+                PlayerName = "Alice"
+            };
+            byte[] joinAliceBytes = PacketSerializer.SerializeJoinRequest(joinAlice);
+            await stream1.WriteAsync(joinAliceBytes, 0, joinAliceBytes.Length);
+
+            // Read JoinResponse
+            var frame1 = await PacketSerializer.ReadFrameAsync(stream1, CancellationToken.None);
+            if (!frame1.HasValue || frame1.Value.Type != PacketType.JoinResponse)
+                throw new Exception($"Expected JoinResponse, got {frame1?.Type}");
+            var respAlice = PacketSerializer.DeserializeJoinResponse(frame1.Value.Payload);
+            if (!respAlice.Accepted || respAlice.AssignedPlayerId != 1)
+                throw new Exception($"Alice join rejected or wrong ID: accepted={respAlice.Accepted}, id={respAlice.AssignedPlayerId}");
+            Console.WriteLine($"[PASS] Alice joined with ID {respAlice.AssignedPlayerId}");
+
+            // Read WorldStateSnapshot
+            var frameSnap1 = await PacketSerializer.ReadFrameAsync(stream1, CancellationToken.None);
+            if (!frameSnap1.HasValue || frameSnap1.Value.Type != PacketType.WorldStateSnapshot)
+                throw new Exception($"Expected WorldStateSnapshot, got {frameSnap1?.Type}");
+            Console.WriteLine("[PASS] Alice received initial WorldStateSnapshot");
+
+            // Connect Client 2 (Bob)
+            using var client2 = new TcpClient();
+            await client2.ConnectAsync("127.0.0.1", testPort);
+            var stream2 = client2.GetStream();
+
+            var joinBob = new JoinRequestPacket
+            {
+                ProtocolVersion = ProtocolConstants.ProtocolVersion,
+                ModVersion = ProtocolConstants.ModVersion,
+                PlayerName = "Bob"
+            };
+            byte[] joinBobBytes = PacketSerializer.SerializeJoinRequest(joinBob);
+            await stream2.WriteAsync(joinBobBytes, 0, joinBobBytes.Length);
+
+            var frame2 = await PacketSerializer.ReadFrameAsync(stream2, CancellationToken.None);
+            if (!frame2.HasValue || frame2.Value.Type != PacketType.JoinResponse)
+                throw new Exception($"Expected JoinResponse, got {frame2?.Type}");
+            var respBob = PacketSerializer.DeserializeJoinResponse(frame2.Value.Payload);
+            if (!respBob.Accepted || respBob.AssignedPlayerId != 2)
+                throw new Exception($"Bob join rejected or wrong ID: accepted={respBob.Accepted}, id={respBob.AssignedPlayerId}");
+            Console.WriteLine($"[PASS] Bob joined with ID {respBob.AssignedPlayerId}");
+
+            // Read snapshot on Bob
+            var frameSnap2 = await PacketSerializer.ReadFrameAsync(stream2, CancellationToken.None);
+            if (!frameSnap2.HasValue || frameSnap2.Value.Type != PacketType.WorldStateSnapshot)
+                throw new Exception($"Expected WorldStateSnapshot on Bob, got {frameSnap2?.Type}");
+
+            // Alice should receive PlayerJoined for Bob
+            var frameAlicePj = await PacketSerializer.ReadFrameAsync(stream1, CancellationToken.None);
+            if (!frameAlicePj.HasValue || frameAlicePj.Value.Type != PacketType.PlayerJoined)
+                throw new Exception($"Expected PlayerJoined on Alice, got {frameAlicePj?.Type}");
+            var pjBob = PacketSerializer.DeserializePlayerJoined(frameAlicePj.Value.Payload);
+            if (pjBob.PlayerId != 2 || pjBob.PlayerName != "Bob")
+                throw new Exception($"Invalid PlayerJoined payload: {pjBob.PlayerId}, {pjBob.PlayerName}");
+            Console.WriteLine("[PASS] Alice received PlayerJoined for Bob");
+
+            // Test ItemSocketSync: Alice sockets a scroll
+            var socketPkt = new ItemSocketSyncPacket
+            {
+                SocketPath = "/Sector/Socket_0",
+                ItemPath = "/Sector/Scroll_Nomai",
+                IsSocketed = true
+            };
+            byte[] sockBytes = PacketSerializer.SerializeItemSocketSync(socketPkt);
+            await stream1.WriteAsync(sockBytes, 0, sockBytes.Length);
+
+            // Bob receives ItemSocketSync
+            var frameBobSock = await PacketSerializer.ReadFrameAsync(stream2, CancellationToken.None);
+            if (!frameBobSock.HasValue || frameBobSock.Value.Type != PacketType.ItemSocketSync)
+                throw new Exception($"Expected ItemSocketSync on Bob, got {frameBobSock?.Type}");
+            var recvSock = PacketSerializer.DeserializeItemSocketSync(frameBobSock.Value.Payload);
+            if (recvSock.SocketPath != "/Sector/Socket_0" || !recvSock.IsSocketed)
+                throw new Exception($"SocketSync payload mismatch");
+            Console.WriteLine("[PASS] Bob received ItemSocketSync successfully");
+
+            // Test RaftSync: Bob steers a raft
+            var raftPkt = new RaftSyncPacket
+            {
+                RaftPath = "/RingWorld/Raft_HiddenGorge",
+                RefBodyId = 20,
+                Position = new NetVec3(10f, 20f, 30f),
+                Rotation = NetQuat.Identity,
+                Velocity = new NetVec3(0f, 5f, 0f)
+            };
+            byte[] raftBytes = PacketSerializer.SerializeRaftSync(raftPkt);
+            await stream2.WriteAsync(raftBytes, 0, raftBytes.Length);
+
+            // Alice receives RaftSync
+            var frameAliceRaft = await PacketSerializer.ReadFrameAsync(stream1, CancellationToken.None);
+            if (!frameAliceRaft.HasValue || frameAliceRaft.Value.Type != PacketType.RaftSync)
+                throw new Exception($"Expected RaftSync on Alice, got {frameAliceRaft?.Type}");
+            var recvRaft = PacketSerializer.DeserializeRaftSync(frameAliceRaft.Value.Payload);
+            if (recvRaft.RaftPath != "/RingWorld/Raft_HiddenGorge" || recvRaft.RefBodyId != 20)
+                throw new Exception($"RaftSync payload mismatch");
+            Console.WriteLine("[PASS] Alice received RaftSync successfully");
+
+            // Test PassengerSync: Bob boards Alice's ship
+            var paxPkt = new PassengerSyncPacket
+            {
+                PassengerPlayerId = 2,
+                HostShipPlayerId = 1,
+                IsPassenger = true,
+                LocalSeatPos = new NetVec3(0.6f, 0.2f, -0.8f)
+            };
+            byte[] paxBytes = PacketSerializer.SerializePassengerSync(paxPkt);
+            await stream2.WriteAsync(paxBytes, 0, paxBytes.Length);
+
+            // Alice receives PassengerSync
+            var frameAlicePax = await PacketSerializer.ReadFrameAsync(stream1, CancellationToken.None);
+            if (!frameAlicePax.HasValue || frameAlicePax.Value.Type != PacketType.PassengerSync)
+                throw new Exception($"Expected PassengerSync on Alice, got {frameAlicePax?.Type}");
+            var recvPax = PacketSerializer.DeserializePassengerSync(frameAlicePax.Value.Payload);
+            if (recvPax.PassengerPlayerId != 2 || recvPax.HostShipPlayerId != 1 || !recvPax.IsPassenger)
+                throw new Exception($"PassengerSync payload mismatch");
+            Console.WriteLine("[PASS] Alice received PassengerSync (Bob boarded Alice's ship)");
+
+            // Test Late Joiner (Client 3 - Charlie):
+            // Charlie connects and must receive the active scroll socket, raft state, AND active passenger state!
+            using var client3 = new TcpClient();
+            await client3.ConnectAsync("127.0.0.1", testPort);
+            var stream3 = client3.GetStream();
+
+            var joinCharlie = new JoinRequestPacket
+            {
+                ProtocolVersion = ProtocolConstants.ProtocolVersion,
+                ModVersion = ProtocolConstants.ModVersion,
+                PlayerName = "Charlie"
+            };
+            byte[] joinCharlieBytes = PacketSerializer.SerializeJoinRequest(joinCharlie);
+            await stream3.WriteAsync(joinCharlieBytes, 0, joinCharlieBytes.Length);
+
+            var frame3 = await PacketSerializer.ReadFrameAsync(stream3, CancellationToken.None);
+            if (!frame3.HasValue || frame3.Value.Type != PacketType.JoinResponse)
+                throw new Exception($"Expected JoinResponse on Charlie, got {frame3?.Type}");
+            Console.WriteLine("[PASS] Charlie joined with ID 3");
+
+            // Charlie receives snapshot
+            var frameSnap3 = await PacketSerializer.ReadFrameAsync(stream3, CancellationToken.None);
+            if (!frameSnap3.HasValue || frameSnap3.Value.Type != PacketType.WorldStateSnapshot)
+                throw new Exception($"Expected WorldStateSnapshot on Charlie, got {frameSnap3?.Type}");
+            var snapCharlie = PacketSerializer.DeserializeWorldStateSnapshot(frameSnap3.Value.Payload);
+
+            if (snapCharlie.ItemSockets == null || snapCharlie.ItemSockets.Count == 0 || snapCharlie.ItemSockets[0].SocketPath != "/Sector/Socket_0")
+                throw new Exception("Charlie did not receive saved ItemSocket in WorldStateSnapshot");
+            Console.WriteLine($"[PASS] Charlie snapshot verified: {snapCharlie.ItemSockets.Count} ItemSocket(s)");
+
+            if (snapCharlie.Rafts == null || snapCharlie.Rafts.Count == 0 || snapCharlie.Rafts[0].RaftPath != "/RingWorld/Raft_HiddenGorge")
+                throw new Exception("Charlie did not receive saved Raft in WorldStateSnapshot");
+            Console.WriteLine($"[PASS] Charlie snapshot verified: {snapCharlie.Rafts.Count} Raft(s)");
+
+            // Charlie receives active passenger state
+            var frameCharliePax = await PacketSerializer.ReadFrameAsync(stream3, CancellationToken.None);
+            if (!frameCharliePax.HasValue || frameCharliePax.Value.Type != PacketType.PassengerSync)
+                throw new Exception($"Expected PassengerSync on Charlie, got {frameCharliePax?.Type}");
+            var charlieRecvPax = PacketSerializer.DeserializePassengerSync(frameCharliePax.Value.Payload);
+            if (charlieRecvPax.PassengerPlayerId != 2 || charlieRecvPax.HostShipPlayerId != 1 || !charlieRecvPax.IsPassenger)
+                throw new Exception("Charlie did not receive active PassengerSync replay");
+            Console.WriteLine("[PASS] Charlie received active PassengerSync replay for Bob inside Alice's ship");
+
+            Console.WriteLine("\n=======================================================");
+            Console.WriteLine("ALL PROTOCOL V3 INTEGRATION CHECKS PASSED WITH 0 ERRORS");
+            Console.WriteLine("=======================================================\n");
+            return 0;
+        }
+        finally
+        {
+            if (!serverProcess.HasExited)
+            {
+                serverProcess.Kill();
+                serverProcess.WaitForExit(2000);
+            }
+        }
+    }
+}

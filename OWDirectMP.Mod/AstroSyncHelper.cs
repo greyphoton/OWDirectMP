@@ -1,0 +1,133 @@
+using System.Collections.Generic;
+using OWDirectMP.Shared;
+using UnityEngine;
+
+namespace OWDirectMP.Mod
+{
+    public static class AstroSyncHelper
+    {
+        private static readonly AstroObject.Name[] SupportedNames =
+        {
+            AstroObject.Name.Sun,
+            AstroObject.Name.CaveTwin,
+            AstroObject.Name.TowerTwin,
+            AstroObject.Name.TimberHearth,
+            AstroObject.Name.BrittleHollow,
+            AstroObject.Name.GiantsDeep,
+            AstroObject.Name.DarkBramble,
+            AstroObject.Name.Comet,
+            AstroObject.Name.WhiteHole,
+            AstroObject.Name.WhiteHoleTarget,
+            AstroObject.Name.QuantumMoon,
+            AstroObject.Name.RingWorld,
+            AstroObject.Name.ProbeCannon,
+            AstroObject.Name.HourglassTwins,
+            AstroObject.Name.DreamWorld
+        };
+
+        private static readonly List<AstroObject> CachedBodies = new List<AstroObject>(16);
+
+        public static void RefreshCache()
+        {
+            CachedBodies.Clear();
+            foreach (var name in SupportedNames)
+            {
+                AstroObject? astro = Locator.GetAstroObject(name);
+                if (astro != null)
+                {
+                    CachedBodies.Add(astro);
+                }
+            }
+        }
+
+        public static void ClearCache()
+        {
+            CachedBodies.Clear();
+        }
+
+        public static AstroObject? GetBestReference(Vector3 worldPos)
+        {
+            if (CachedBodies.Count == 0)
+                RefreshCache();
+
+            AstroObject? best = null;
+            float bestDistSq = float.MaxValue;
+
+            for (int i = 0; i < CachedBodies.Count; i++)
+            {
+                AstroObject astro = CachedBodies[i];
+                if (astro == null)
+                    continue;
+
+                // Keep Sun as fallback rather than beating closer bodies unless actually closest
+                float dSq = (astro.transform.position - worldPos).sqrMagnitude;
+                if (dSq < bestDistSq)
+                {
+                    bestDistSq = dSq;
+                    best = astro;
+                }
+            }
+
+            return best ?? Locator.GetAstroObject(AstroObject.Name.Sun);
+        }
+
+        public static AstroObject? ResolveReference(int refBodyId)
+        {
+            if (refBodyId > 1)
+            {
+                AstroObject? astro = Locator.GetAstroObject((AstroObject.Name)refBodyId);
+                if (astro != null)
+                    return astro;
+            }
+            return Locator.GetAstroObject(AstroObject.Name.Sun);
+        }
+
+        public static void ToLocal(
+            OWRigidbody body,
+            AstroObject refAstro,
+            out int refBodyId,
+            out NetVec3 localPos,
+            out NetQuat localRot,
+            out NetVec3 localVel)
+        {
+            refBodyId = (int)refAstro.GetAstroObjectName();
+
+            Vector3 lp = refAstro.transform.InverseTransformPoint(body.GetPosition());
+            Quaternion lr = Quaternion.Inverse(refAstro.transform.rotation) * body.GetRotation();
+            OWRigidbody astroRb = refAstro.GetOWRigidbody();
+            Vector3 relVel = astroRb != null ? body.GetRelativeVelocity(astroRb) : body.GetVelocity();
+            Vector3 lv = refAstro.transform.InverseTransformDirection(relVel);
+
+            localPos = new NetVec3(lp.x, lp.y, lp.z);
+            localRot = new NetQuat(lr.x, lr.y, lr.z, lr.w);
+            localVel = new NetVec3(lv.x, lv.y, lv.z);
+        }
+
+        public static bool TryToWorld(
+            int refBodyId,
+            Vector3 localPos,
+            Quaternion localRot,
+            out Vector3 worldPos,
+            out Quaternion worldRot)
+        {
+            AstroObject? refAstro = ResolveReference(refBodyId);
+            if (refAstro == null)
+            {
+                worldPos = Vector3.zero;
+                worldRot = Quaternion.identity;
+                return false;
+            }
+
+            worldPos = refAstro.transform.TransformPoint(localPos);
+            worldRot = refAstro.transform.rotation * localRot;
+            return true;
+        }
+
+        public static Vector3 ToWorldVelocity(AstroObject refAstro, Vector3 localVel)
+        {
+            Vector3 worldRelVel = refAstro.transform.TransformDirection(localVel);
+            OWRigidbody astroRb = refAstro.GetOWRigidbody();
+            return astroRb != null ? (worldRelVel + astroRb.GetVelocity()) : worldRelVel;
+        }
+    }
+}

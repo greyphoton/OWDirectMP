@@ -1,0 +1,16 @@
+# Visual Studio & JetBrains
+.vs/
+.idea/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+
+# Build artifacts
+**/bin/
+**/obj/
+publish-ubuntu/
+
+# OS files
+.DS_Store
+Thumbs.db

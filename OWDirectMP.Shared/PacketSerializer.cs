@@ -1,0 +1,559 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace OWDirectMP.Shared
+{
+    public readonly struct FramedPacket
+    {
+        public PacketType Type { get; }
+        public byte[] Payload { get; }
+
+        public FramedPacket(PacketType type, byte[] payload)
+        {
+            Type = type;
+            Payload = payload;
+        }
+    }
+
+    public static class PacketSerializer
+    {
+        public static byte[] SerializeJoinRequest(JoinRequestPacket pkt) => Frame(PacketType.JoinRequest, w =>
+        {
+            w.Write(pkt.ProtocolVersion);
+            WriteString(w, pkt.ModVersion, 32);
+            WriteString(w, pkt.PlayerName, ProtocolConstants.MaxNameLength);
+        });
+
+        public static JoinRequestPacket DeserializeJoinRequest(byte[] payload) => Read(payload, r => new JoinRequestPacket
+        {
+            ProtocolVersion = r.ReadUInt16(),
+            ModVersion = ReadString(r, 32),
+            PlayerName = ReadString(r, ProtocolConstants.MaxNameLength)
+        });
+
+        public static byte[] SerializeJoinResponse(JoinResponsePacket pkt) => Frame(PacketType.JoinResponse, w =>
+        {
+            w.Write(pkt.Accepted);
+            w.Write(pkt.AssignedPlayerId);
+            WriteString(w, pkt.RejectReason, 128);
+            w.Write(pkt.CurrentLoopElapsed);
+            w.Write(pkt.LoopCount);
+            int count = pkt.ExistingPlayers?.Count ?? 0;
+            w.Write((ushort)Math.Min(count, 256));
+            if (pkt.ExistingPlayers != null)
+            {
+                for (int i = 0; i < Math.Min(count, 256); i++)
+                {
+                    w.Write(pkt.ExistingPlayers[i].PlayerId);
+                    WriteString(w, pkt.ExistingPlayers[i].Name, ProtocolConstants.MaxNameLength);
+                }
+            }
+        });
+
+        public static JoinResponsePacket DeserializeJoinResponse(byte[] payload) => Read(payload, r =>
+        {
+            var pkt = new JoinResponsePacket
+            {
+                Accepted = r.ReadBoolean(),
+                AssignedPlayerId = r.ReadUInt32(),
+                RejectReason = ReadString(r, 128),
+                CurrentLoopElapsed = r.ReadSingle(),
+                LoopCount = r.ReadInt32()
+            };
+            ushort count = r.ReadUInt16();
+            pkt.ExistingPlayers = new List<PlayerInfo>(count);
+            for (int i = 0; i < count; i++)
+            {
+                pkt.ExistingPlayers.Add(new PlayerInfo
+                {
+                    PlayerId = r.ReadUInt32(),
+                    Name = ReadString(r, ProtocolConstants.MaxNameLength)
+                });
+            }
+            return pkt;
+        });
+
+        public static byte[] SerializePlayerJoined(PlayerJoinedPacket pkt) => Frame(PacketType.PlayerJoined, w =>
+        {
+            w.Write(pkt.PlayerId);
+            WriteString(w, pkt.PlayerName, ProtocolConstants.MaxNameLength);
+        });
+
+        public static PlayerJoinedPacket DeserializePlayerJoined(byte[] payload) => Read(payload, r => new PlayerJoinedPacket
+        {
+            PlayerId = r.ReadUInt32(),
+            PlayerName = ReadString(r, ProtocolConstants.MaxNameLength)
+        });
+
+        public static byte[] SerializePlayerLeft(PlayerLeftPacket pkt) => Frame(PacketType.PlayerLeft, w =>
+        {
+            w.Write(pkt.PlayerId);
+            WriteString(w, pkt.Reason, 128);
+        });
+
+        public static PlayerLeftPacket DeserializePlayerLeft(byte[] payload) => Read(payload, r => new PlayerLeftPacket
+        {
+            PlayerId = r.ReadUInt32(),
+            Reason = ReadString(r, 128)
+        });
+
+        public static byte[] SerializePlayerState(PlayerStatePacket pkt) => Frame(PacketType.PlayerState, w =>
+        {
+            w.Write(pkt.PlayerId);
+            w.Write(pkt.RefBodyId);
+            WriteVec3(w, pkt.Position);
+            WriteQuat(w, pkt.Rotation);
+            WriteVec3(w, pkt.Velocity);
+            w.Write((byte)pkt.Flags);
+        });
+
+        public static PlayerStatePacket DeserializePlayerState(byte[] payload) => Read(payload, r => new PlayerStatePacket
+        {
+            PlayerId = r.ReadUInt32(),
+            RefBodyId = r.ReadInt32(),
+            Position = ReadVec3(r),
+            Rotation = ReadQuat(r),
+            Velocity = ReadVec3(r),
+            Flags = (PlayerStateFlags)r.ReadByte()
+        });
+
+        public static byte[] SerializeShipState(ShipStatePacket pkt) => Frame(PacketType.ShipState, w =>
+        {
+            w.Write(pkt.PlayerId);
+            w.Write(pkt.RefBodyId);
+            WriteVec3(w, pkt.Position);
+            WriteQuat(w, pkt.Rotation);
+            WriteVec3(w, pkt.Velocity);
+            w.Write(pkt.ThrustersActive);
+        });
+
+        public static ShipStatePacket DeserializeShipState(byte[] payload) => Read(payload, r => new ShipStatePacket
+        {
+            PlayerId = r.ReadUInt32(),
+            RefBodyId = r.ReadInt32(),
+            Position = ReadVec3(r),
+            Rotation = ReadQuat(r),
+            Velocity = ReadVec3(r),
+            ThrustersActive = r.ReadBoolean()
+        });
+
+        public static byte[] SerializeTimeLoopSync(TimeLoopSyncPacket pkt) => Frame(PacketType.TimeLoopSync, w =>
+        {
+            w.Write(pkt.ElapsedSeconds);
+            w.Write(pkt.LoopCount);
+            w.Write(pkt.ForceRestart);
+        });
+
+        public static TimeLoopSyncPacket DeserializeTimeLoopSync(byte[] payload) => Read(payload, r => new TimeLoopSyncPacket
+        {
+            ElapsedSeconds = r.ReadSingle(),
+            LoopCount = r.ReadInt32(),
+            ForceRestart = r.ReadBoolean()
+        });
+
+        public static byte[] SerializeChatMessage(ChatMessagePacket pkt) => Frame(PacketType.ChatMessage, w =>
+        {
+            w.Write(pkt.PlayerId);
+            WriteString(w, pkt.SenderName, ProtocolConstants.MaxNameLength);
+            WriteString(w, pkt.Text, ProtocolConstants.MaxChatLength);
+        });
+
+        public static ChatMessagePacket DeserializeChatMessage(byte[] payload) => Read(payload, r => new ChatMessagePacket
+        {
+            PlayerId = r.ReadUInt32(),
+            SenderName = ReadString(r, ProtocolConstants.MaxNameLength),
+            Text = ReadString(r, ProtocolConstants.MaxChatLength)
+        });
+
+        public static byte[] SerializePing(PingPongPacket pkt) => Frame(PacketType.Ping, w =>
+        {
+            w.Write(pkt.TimestampMs);
+        });
+
+        public static byte[] SerializePong(PingPongPacket pkt) => Frame(PacketType.Pong, w =>
+        {
+            w.Write(pkt.TimestampMs);
+        });
+
+        public static PingPongPacket DeserializePingPong(byte[] payload) => Read(payload, r => new PingPongPacket
+        {
+            TimestampMs = r.ReadInt64()
+        });
+
+        public static byte[] SerializeDisconnect(DisconnectPacket pkt) => Frame(PacketType.Disconnect, w =>
+        {
+            WriteString(w, pkt.Reason, 128);
+        });
+
+        public static DisconnectPacket DeserializeDisconnect(byte[] payload) => Read(payload, r => new DisconnectPacket
+        {
+            Reason = ReadString(r, 128)
+        });
+
+        public static byte[] SerializeShipLogFactRevealed(ShipLogFactRevealedPacket pkt) => Frame(PacketType.ShipLogFactRevealed, w =>
+        {
+            w.Write(pkt.ShowNotification);
+            int count = pkt.FactIds?.Count ?? 0;
+            w.Write((ushort)Math.Min(count, 4096));
+            if (pkt.FactIds != null)
+            {
+                for (int i = 0; i < Math.Min(count, 4096); i++)
+                    WriteString(w, pkt.FactIds[i], 128);
+            }
+        });
+
+        public static ShipLogFactRevealedPacket DeserializeShipLogFactRevealed(byte[] payload) => Read(payload, r =>
+        {
+            var pkt = new ShipLogFactRevealedPacket
+            {
+                ShowNotification = r.ReadBoolean()
+            };
+            ushort count = r.ReadUInt16();
+            pkt.FactIds = new List<string>(count);
+            for (int i = 0; i < count; i++)
+                pkt.FactIds.Add(ReadString(r, 128));
+            return pkt;
+        });
+
+        public static byte[] SerializeWorldObjectState(WorldObjectStatePacket pkt) => Frame(PacketType.WorldObjectState, w =>
+        {
+            WriteWorldObject(w, pkt);
+        });
+
+        public static WorldObjectStatePacket DeserializeWorldObjectState(byte[] payload) => Read(payload, ReadWorldObject);
+
+        public static byte[] SerializeWorldStateSnapshot(WorldStateSnapshotPacket pkt) => Frame(PacketType.WorldStateSnapshot, w =>
+        {
+            int factCount = pkt.RevealedFacts?.Count ?? 0;
+            w.Write((ushort)Math.Min(factCount, 4096));
+            if (pkt.RevealedFacts != null)
+            {
+                for (int i = 0; i < Math.Min(factCount, 4096); i++)
+                    WriteString(w, pkt.RevealedFacts[i], 128);
+            }
+
+            int objCount = pkt.ObjectStates?.Count ?? 0;
+            w.Write((ushort)Math.Min(objCount, 2048));
+            if (pkt.ObjectStates != null)
+            {
+                for (int i = 0; i < Math.Min(objCount, 2048); i++)
+                    WriteWorldObject(w, pkt.ObjectStates[i]);
+            }
+
+            int sockCount = pkt.ItemSockets?.Count ?? 0;
+            w.Write((ushort)Math.Min(sockCount, 1024));
+            if (pkt.ItemSockets != null)
+            {
+                for (int i = 0; i < Math.Min(sockCount, 1024); i++)
+                    WriteItemSocket(w, pkt.ItemSockets[i]);
+            }
+
+            int raftCount = pkt.Rafts?.Count ?? 0;
+            w.Write((ushort)Math.Min(raftCount, 256));
+            if (pkt.Rafts != null)
+            {
+                for (int i = 0; i < Math.Min(raftCount, 256); i++)
+                    WriteRaft(w, pkt.Rafts[i]);
+            }
+        });
+
+        public static WorldStateSnapshotPacket DeserializeWorldStateSnapshot(byte[] payload) => Read(payload, r =>
+        {
+            var pkt = new WorldStateSnapshotPacket();
+            ushort factCount = r.ReadUInt16();
+            pkt.RevealedFacts = new List<string>(factCount);
+            for (int i = 0; i < factCount; i++)
+                pkt.RevealedFacts.Add(ReadString(r, 128));
+
+            ushort objCount = r.ReadUInt16();
+            pkt.ObjectStates = new List<WorldObjectStatePacket>(objCount);
+            for (int i = 0; i < objCount; i++)
+                pkt.ObjectStates.Add(ReadWorldObject(r));
+
+            ushort sockCount = r.ReadUInt16();
+            pkt.ItemSockets = new List<ItemSocketSyncPacket>(sockCount);
+            for (int i = 0; i < sockCount; i++)
+                pkt.ItemSockets.Add(ReadItemSocket(r));
+
+            ushort raftCount = r.ReadUInt16();
+            pkt.Rafts = new List<RaftSyncPacket>(raftCount);
+            for (int i = 0; i < raftCount; i++)
+                pkt.Rafts.Add(ReadRaft(r));
+
+            return pkt;
+        });
+
+        public static byte[] SerializeRaftSync(RaftSyncPacket pkt) => Frame(PacketType.RaftSync, w => WriteRaft(w, pkt));
+
+        public static RaftSyncPacket DeserializeRaftSync(byte[] payload) => Read(payload, ReadRaft);
+
+        public static byte[] SerializeItemSocketSync(ItemSocketSyncPacket pkt) => Frame(PacketType.ItemSocketSync, w => WriteItemSocket(w, pkt));
+
+        public static ItemSocketSyncPacket DeserializeItemSocketSync(byte[] payload) => Read(payload, ReadItemSocket);
+
+        public static byte[] SerializePassengerSync(PassengerSyncPacket pkt) => Frame(PacketType.PassengerSync, w =>
+        {
+            w.Write(pkt.PassengerPlayerId);
+            w.Write(pkt.HostShipPlayerId);
+            w.Write(pkt.IsPassenger);
+            WriteVec3(w, pkt.LocalSeatPos);
+        });
+
+        public static PassengerSyncPacket DeserializePassengerSync(byte[] payload) => Read(payload, r => new PassengerSyncPacket
+        {
+            PassengerPlayerId = r.ReadUInt32(),
+            HostShipPlayerId = r.ReadUInt32(),
+            IsPassenger = r.ReadBoolean(),
+            LocalSeatPos = ReadVec3(r)
+        });
+
+        private static void WriteRaft(BinaryWriter w, RaftSyncPacket pkt)
+        {
+            WriteString(w, pkt.RaftPath, ProtocolConstants.MaxPathLength);
+            w.Write(pkt.RefBodyId);
+            WriteVec3(w, pkt.Position);
+            WriteQuat(w, pkt.Rotation);
+            WriteVec3(w, pkt.Velocity);
+        }
+
+        private static RaftSyncPacket ReadRaft(BinaryReader r) => new RaftSyncPacket
+        {
+            RaftPath = ReadString(r, ProtocolConstants.MaxPathLength),
+            RefBodyId = r.ReadInt32(),
+            Position = ReadVec3(r),
+            Rotation = ReadQuat(r),
+            Velocity = ReadVec3(r)
+        };
+
+        private static void WriteItemSocket(BinaryWriter w, ItemSocketSyncPacket pkt)
+        {
+            WriteString(w, pkt.SocketPath, ProtocolConstants.MaxPathLength);
+            WriteString(w, pkt.ItemPath, ProtocolConstants.MaxPathLength);
+            w.Write(pkt.IsSocketed);
+        }
+
+        private static ItemSocketSyncPacket ReadItemSocket(BinaryReader r) => new ItemSocketSyncPacket
+        {
+            SocketPath = ReadString(r, ProtocolConstants.MaxPathLength),
+            ItemPath = ReadString(r, ProtocolConstants.MaxPathLength),
+            IsSocketed = r.ReadBoolean()
+        };
+
+        public static byte[] SerializeProbeState(ProbeStatePacket pkt) => Frame(PacketType.ProbeState, w =>
+        {
+            w.Write(pkt.PlayerId);
+            w.Write(pkt.IsLaunched);
+            w.Write(pkt.IsAnchored);
+            w.Write(pkt.RefBodyId);
+            WriteVec3(w, pkt.Position);
+            WriteQuat(w, pkt.Rotation);
+        });
+
+        public static ProbeStatePacket DeserializeProbeState(byte[] payload) => Read(payload, r => new ProbeStatePacket
+        {
+            PlayerId = r.ReadUInt32(),
+            IsLaunched = r.ReadBoolean(),
+            IsAnchored = r.ReadBoolean(),
+            RefBodyId = r.ReadInt32(),
+            Position = ReadVec3(r),
+            Rotation = ReadQuat(r)
+        });
+
+        public static byte[] SerializePlayerAction(PlayerActionPacket pkt) => Frame(PacketType.PlayerAction, w =>
+        {
+            w.Write(pkt.SourcePlayerId);
+            w.Write(pkt.TargetPlayerId);
+            w.Write((byte)pkt.ActionType);
+            WriteString(w, pkt.Message, 128);
+        });
+
+        public static PlayerActionPacket DeserializePlayerAction(byte[] payload) => Read(payload, r => new PlayerActionPacket
+        {
+            SourcePlayerId = r.ReadUInt32(),
+            TargetPlayerId = r.ReadUInt32(),
+            ActionType = (PlayerActionType)r.ReadByte(),
+            Message = ReadString(r, 128)
+        });
+
+        private static void WriteWorldObject(BinaryWriter w, WorldObjectStatePacket obj)
+        {
+            w.Write((byte)obj.Kind);
+            WriteString(w, obj.ObjectPath, ProtocolConstants.MaxPathLength);
+            WriteString(w, obj.TargetPath, ProtocolConstants.MaxPathLength);
+            w.Write(obj.StateValue);
+            w.Write(obj.Immediate);
+        }
+
+        private static WorldObjectStatePacket ReadWorldObject(BinaryReader r) => new WorldObjectStatePacket
+        {
+            Kind = (WorldObjectKind)r.ReadByte(),
+            ObjectPath = ReadString(r, ProtocolConstants.MaxPathLength),
+            TargetPath = ReadString(r, ProtocolConstants.MaxPathLength),
+            StateValue = r.ReadInt32(),
+            Immediate = r.ReadBoolean()
+        };
+
+        // ── Framing ────────────────────────────────────────────────────────────
+
+        public static byte[] Frame(PacketType type, Action<BinaryWriter> writePayload)
+        {
+            using var ms = new MemoryStream(64);
+            // Reserve 4 bytes for length prefix
+            ms.Position = 4;
+            using (var writer = new BinaryWriter(ms, Encoding.UTF8, leaveOpen: true))
+            {
+                writer.Write((byte)type);
+                writePayload(writer);
+            }
+
+            int bodyLength = (int)ms.Length - 4;
+            byte[] buffer = ms.ToArray();
+            WriteInt32LittleEndian(buffer, 0, bodyLength);
+            return buffer;
+        }
+
+        public static async Task<FramedPacket?> ReadFrameAsync(Stream stream, CancellationToken ct)
+        {
+            byte[] lenBuf = new byte[4];
+            if (!await ReadExactAsync(stream, lenBuf, 4, ct).ConfigureAwait(false))
+                return null;
+
+            int bodyLength = ReadInt32LittleEndian(lenBuf, 0);
+            if (bodyLength < 1 || bodyLength > ProtocolConstants.MaxPacketSize)
+                throw new InvalidDataException($"Invalid packet length: {bodyLength}");
+
+            byte[] body = new byte[bodyLength];
+            if (!await ReadExactAsync(stream, body, bodyLength, ct).ConfigureAwait(false))
+                return null;
+
+            PacketType type = (PacketType)body[0];
+            byte[] payload = new byte[bodyLength - 1];
+            if (payload.Length > 0)
+                Buffer.BlockCopy(body, 1, payload, 0, payload.Length);
+
+            return new FramedPacket(type, payload);
+        }
+
+        public static FramedPacket? ReadFrameSync(Stream stream)
+        {
+            byte[] lenBuf = new byte[4];
+            if (!ReadExactSync(stream, lenBuf, 4))
+                return null;
+
+            int bodyLength = ReadInt32LittleEndian(lenBuf, 0);
+            if (bodyLength < 1 || bodyLength > ProtocolConstants.MaxPacketSize)
+                throw new InvalidDataException($"Invalid packet length: {bodyLength}");
+
+            byte[] body = new byte[bodyLength];
+            if (!ReadExactSync(stream, body, bodyLength))
+                return null;
+
+            PacketType type = (PacketType)body[0];
+            byte[] payload = new byte[bodyLength - 1];
+            if (payload.Length > 0)
+                Buffer.BlockCopy(body, 1, payload, 0, payload.Length);
+
+            return new FramedPacket(type, payload);
+        }
+
+        // ── Helpers ────────────────────────────────────────────────────────────
+
+        private static async Task<bool> ReadExactAsync(Stream stream, byte[] buffer, int count, CancellationToken ct)
+        {
+            int offset = 0;
+            while (offset < count)
+            {
+                int read = await stream.ReadAsync(buffer, offset, count - offset, ct).ConfigureAwait(false);
+                if (read == 0)
+                    return false;
+                offset += read;
+            }
+            return true;
+        }
+
+        private static bool ReadExactSync(Stream stream, byte[] buffer, int count)
+        {
+            int offset = 0;
+            while (offset < count)
+            {
+                int read = stream.Read(buffer, offset, count - offset);
+                if (read == 0)
+                    return false;
+                offset += read;
+            }
+            return true;
+        }
+
+        private static T Read<T>(byte[] payload, Func<BinaryReader, T> readerFunc)
+        {
+            using var ms = new MemoryStream(payload);
+            using var br = new BinaryReader(ms, Encoding.UTF8);
+            return readerFunc(br);
+        }
+
+        private static void WriteVec3(BinaryWriter w, NetVec3 v)
+        {
+            w.Write(v.X);
+            w.Write(v.Y);
+            w.Write(v.Z);
+        }
+
+        private static NetVec3 ReadVec3(BinaryReader r) => new NetVec3(r.ReadSingle(), r.ReadSingle(), r.ReadSingle());
+
+        private static void WriteQuat(BinaryWriter w, NetQuat q)
+        {
+            w.Write(q.X);
+            w.Write(q.Y);
+            w.Write(q.Z);
+            w.Write(q.W);
+        }
+
+        private static NetQuat ReadQuat(BinaryReader r) => new NetQuat(r.ReadSingle(), r.ReadSingle(), r.ReadSingle(), r.ReadSingle());
+
+        private static void WriteString(BinaryWriter w, string? value, int maxChars)
+        {
+            string clean = string.IsNullOrEmpty(value) ? string.Empty : value!;
+            if (clean.Length > maxChars)
+                clean = clean.Substring(0, maxChars);
+
+            byte[] bytes = Encoding.UTF8.GetBytes(clean);
+            w.Write((ushort)bytes.Length);
+            w.Write(bytes);
+        }
+
+        private static string ReadString(BinaryReader r, int maxChars)
+        {
+            ushort byteLen = r.ReadUInt16();
+            if (byteLen == 0)
+                return string.Empty;
+
+            int clampedLen = Math.Min((int)byteLen, maxChars * 4);
+            byte[] bytes = r.ReadBytes(clampedLen);
+            if (byteLen > clampedLen)
+                r.ReadBytes(byteLen - clampedLen);
+
+            string str = Encoding.UTF8.GetString(bytes);
+            return str.Length > maxChars ? str.Substring(0, maxChars) : str;
+        }
+
+        private static void WriteInt32LittleEndian(byte[] buf, int offset, int value)
+        {
+            buf[offset] = (byte)(value & 0xFF);
+            buf[offset + 1] = (byte)((value >> 8) & 0xFF);
+            buf[offset + 2] = (byte)((value >> 16) & 0xFF);
+            buf[offset + 3] = (byte)((value >> 24) & 0xFF);
+        }
+
+        private static int ReadInt32LittleEndian(byte[] buf, int offset)
+        {
+            return buf[offset]
+                | (buf[offset + 1] << 8)
+                | (buf[offset + 2] << 16)
+                | (buf[offset + 3] << 24);
+        }
+    }
+}

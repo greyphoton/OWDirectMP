@@ -1,0 +1,96 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net48</TargetFramework>
+    <LangVersion>9.0</LangVersion>
+    <Nullable>enable</Nullable>
+    <AssemblyName>OWDirectMP.Mod</AssemblyName>
+    <RootNamespace>OWDirectMP.Mod</RootNamespace>
+    <Optimize>true</Optimize>
+    <NoWarn>CS8600;CS8601;CS8602;CS8603;CS8604;CS8618;CS8625</NoWarn>
+
+    <OWMLPath Condition="'$(OWMLPath)' == ''">$(AppData)\OuterWildsModManager\OWML</OWMLPath>
+    <ModDeployPath Condition="'$(ModDeployPath)' == ''">$(AppData)\OuterWildsModManager\OWML\Mods\OWDirectMP</ModDeployPath>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\OWDirectMP.Shared\OWDirectMP.Shared.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- OWML & Harmony -->
+    <Reference Include="0Harmony">
+      <HintPath>$(OWMLPath)\0Harmony.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="OWML.Common">
+      <HintPath>$(OWMLPath)\OWML.Common.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="OWML.ModHelper">
+      <HintPath>$(OWMLPath)\OWML.ModHelper.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="OWML.ModHelper.Events">
+      <HintPath>$(OWMLPath)\OWML.ModHelper.Events.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="OWML.ModHelper.Input">
+      <HintPath>$(OWMLPath)\OWML.ModHelper.Input.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+
+    <!-- Game -->
+    <Reference Include="Assembly-CSharp">
+      <HintPath>$(OWMLPath)\Assembly-CSharp.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+
+    <!-- Unity -->
+    <Reference Include="UnityEngine">
+      <HintPath>$(OWMLPath)\UnityEngine.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine.CoreModule">
+      <HintPath>$(OWMLPath)\UnityEngine.CoreModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine.UI">
+      <HintPath>$(OWMLPath)\UnityEngine.UI.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine.UIModule">
+      <HintPath>$(OWMLPath)\UnityEngine.UIModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine.TextRenderingModule">
+      <HintPath>$(OWMLPath)\UnityEngine.TextRenderingModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine.PhysicsModule">
+      <HintPath>$(OWMLPath)\UnityEngine.PhysicsModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="UnityEngine.AnimationModule">
+      <HintPath>$(OWMLPath)\UnityEngine.AnimationModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Unity.InputSystem">
+      <HintPath>$(OWMLPath)\Unity.InputSystem.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+  <Target Name="Deploy" DependsOnTargets="Build">
+    <MakeDir Directories="$(ModDeployPath)" />
+    <Copy SourceFiles="$(OutputPath)\$(AssemblyName).dll" DestinationFolder="$(ModDeployPath)" />
+    <Copy SourceFiles="$(OutputPath)\OWDirectMP.Shared.dll" DestinationFolder="$(ModDeployPath)" />
+    <Copy SourceFiles="manifest.json;default-config.json" DestinationFolder="$(ModDeployPath)" />
+    <Message Text="[OWDirectMP] Deployed to $(ModDeployPath)" Importance="high" />
+  </Target>
+
+</Project>

@@ -1,0 +1,46 @@
+{
+  "$schema": "https://raw.githubusercontent.com/ow-mods/owml/master/schemas/config_schema.json",
+  "enabled": true,
+  "settings": {
+    "serverIp": {
+      "type": "text",
+      "value": "127.0.0.1",
+      "title": "Server IP Address"
+    },
+    "serverPort": {
+      "type": "number",
+      "value": 7777,
+      "title": "Server Port"
+    },
+    "playerName": {
+      "type": "text",
+      "value": "Hatchling",
+      "title": "Player Name"
+    },
+    "toggleMenuKey": {
+      "type": "text",
+      "value": "F8",
+      "title": "Toggle Menu Key (InputSystem Key name, e.g. F8)"
+    },
+    "autoConnect": {
+      "type": "toggle",
+      "value": false,
+      "title": "Auto-connect when entering Solar System"
+    },
+    "syncTimeLoop": {
+      "type": "toggle",
+      "value": true,
+      "title": "Sync Time Loop timer with server/host"
+    },
+    "syncShipLog": {
+      "type": "toggle",
+      "value": true,
+      "title": "Share Ship Log discoveries across players"
+    },
+    "sharedLoopReset": {
+      "type": "toggle",
+      "value": true,
+      "title": "Restart loop for everyone when a player restarts the loop"
+    }
+  }
+}
