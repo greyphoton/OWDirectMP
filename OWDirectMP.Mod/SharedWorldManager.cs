@@ -40,6 +40,8 @@ namespace OWDirectMP.Mod
         private static readonly Dictionary<string, AbstractGhostElevatorInterface> _ghostElevators = new Dictionary<string, AbstractGhostElevatorInterface>(StringComparer.Ordinal);
         private static readonly Dictionary<string, PrisonCellElevator> _prisonElevators = new Dictionary<string, PrisonCellElevator>(StringComparer.Ordinal);
         private static readonly Dictionary<string, WineCellarSwitch> _wineSwitches = new Dictionary<string, WineCellarSwitch>(StringComparer.Ordinal);
+        private static readonly Dictionary<string, NomaiMultiPartDoor> _nomaiDoors = new Dictionary<string, NomaiMultiPartDoor>(StringComparer.Ordinal);
+        private static readonly Dictionary<string, SlideProjector> _slideProjectors = new Dictionary<string, SlideProjector>(StringComparer.Ordinal);
 
         // Persistent loop state (re-applied if local player dies & respawns mid-session)
         private static readonly Dictionary<string, WorldObjectStatePacket> _knownWorldStates = new Dictionary<string, WorldObjectStatePacket>(StringComparer.Ordinal);
@@ -81,6 +83,21 @@ namespace OWDirectMP.Mod
         private static readonly MethodInfo? WineSwitchOnPressInteract = AccessTools.Method(typeof(WineCellarSwitch), "OnPressInteract");
         private static readonly MethodInfo? TorchOnDetectLight = AccessTools.Method(typeof(DreamTorchRealityProjector), "OnDetectLight");
         private static readonly MethodInfo? TorchOnDetectDarkness = AccessTools.Method(typeof(DreamTorchRealityProjector), "OnDetectDarkness");
+
+        private static readonly MethodInfo? SlideProjectorNextSlideMethod = AccessTools.Method(typeof(SlideProjector), "NextSlide");
+        private static readonly MethodInfo? SlideProjectorPrevSlideMethod = AccessTools.Method(typeof(SlideProjector), "PreviousSlide");
+
+        private static readonly FieldInfo? SingleLightSensorIlluminatedField = AccessTools.Field(typeof(SingleLightSensor), "_illuminated");
+        private static readonly FieldInfo? SingleLightSensorDetectFlashlightField = AccessTools.Field(typeof(SingleLightSensor), "_detectFlashlight");
+        private static readonly FieldInfo? SingleLightSensorMaxDistanceField = AccessTools.Field(typeof(SingleLightSensor), "_maxDistance");
+        private static readonly FieldInfo? SingleLightSensorCheckOcclusionField = AccessTools.Field(typeof(SingleLightSensor), "_checkForOcclusion");
+        private static readonly FieldInfo? SingleLightSensorDirectionalField = AccessTools.Field(typeof(SingleLightSensor), "_directionalSensor");
+        private static readonly FieldInfo? SingleLightSensorLocalDirField = AccessTools.Field(typeof(SingleLightSensor), "_localDirection");
+        private static readonly FieldInfo? SingleLightSensorDetectionAngleField = AccessTools.Field(typeof(SingleLightSensor), "_detectionAngle");
+        private static readonly FieldInfo? SingleLightSensorLocalOffsetField = AccessTools.Field(typeof(SingleLightSensor), "_localSensorOffset");
+        private static readonly MethodInfo? SingleLightSensorCheckOcclusionMethod = AccessTools.Method(typeof(SingleLightSensor), "CheckOcclusion", new[] { typeof(Vector3), typeof(Vector3), typeof(Vector3), typeof(bool) });
+
+        private static bool _messengersRegistered;
 
         private static readonly FieldInfo? AttachLockTurningField = AccessTools.Field(typeof(PlayerAttachPoint), "_lockPlayerTurning");
         private static readonly FieldInfo? AttachMatchRotField = AccessTools.Field(typeof(PlayerAttachPoint), "_matchRotation");
@@ -348,14 +365,14 @@ namespace OWDirectMP.Mod
             foreach (var door in Resources.FindObjectsOfTypeAll<AbstractDoor>())
             {
                 if (door != null && door.gameObject.scene.IsValid())
-                    _doors[GetTransformPath(door.transform)] = door;
+                    RegisterInCache(_doors, door.transform, door);
             }
 
             foreach (var slot in Resources.FindObjectsOfTypeAll<NomaiInterfaceSlot>())
             {
                 if (slot != null && slot.gameObject.scene.IsValid())
                 {
-                    _slots[GetTransformPath(slot.transform)] = slot;
+                    RegisterInCache(_slots, slot.transform, slot);
                     slot.OnSlotActivated += HandleSlotActivated;
                     slot.OnSlotDeactivated += HandleSlotDeactivated;
                     _subscribedSlots.Add(slot);
@@ -365,32 +382,32 @@ namespace OWDirectMP.Mod
             foreach (var orb in Resources.FindObjectsOfTypeAll<NomaiInterfaceOrb>())
             {
                 if (orb != null && orb.gameObject.scene.IsValid())
-                    _orbs[GetTransformPath(orb.transform)] = orb;
+                    RegisterInCache(_orbs, orb.transform, orb);
             }
 
             foreach (var cf in Resources.FindObjectsOfTypeAll<Campfire>())
             {
                 if (cf != null && cf.gameObject.scene.IsValid())
-                    _campfires[GetTransformPath(cf.transform)] = cf;
+                    RegisterInCache(_campfires, cf.transform, cf);
             }
 
             foreach (var elev in Resources.FindObjectsOfTypeAll<CageElevator>())
             {
                 if (elev != null && elev.gameObject.scene.IsValid())
-                    _elevators[GetTransformPath(elev.transform)] = elev;
+                    RegisterInCache(_elevators, elev.transform, elev);
             }
 
             foreach (var candle in Resources.FindObjectsOfTypeAll<DreamCandle>())
             {
                 if (candle != null && candle.gameObject.scene.IsValid())
-                    _candles[GetTransformPath(candle.transform)] = candle;
+                    RegisterInCache(_candles, candle.transform, candle);
             }
 
             foreach (var gd in Resources.FindObjectsOfTypeAll<AbstractGhostDoorInterface>())
             {
                 if (gd != null && gd.gameObject.scene.IsValid())
                 {
-                    _ghostDoors[GetTransformPath(gd.transform)] = gd;
+                    RegisterInCache(_ghostDoors, gd.transform, gd);
                     gd.OnOpen += HandleGhostDoorOpen;
                     gd.OnClose += HandleGhostDoorClose;
                     _subscribedGhostDoors.Add(gd);
@@ -400,114 +417,152 @@ namespace OWDirectMP.Mod
             foreach (var sock in Resources.FindObjectsOfTypeAll<OWItemSocket>())
             {
                 if (sock != null && sock.gameObject.scene.IsValid())
-                    _itemSockets[GetTransformPath(sock.transform)] = sock;
+                    RegisterInCache(_itemSockets, sock.transform, sock);
             }
 
             foreach (var item in Resources.FindObjectsOfTypeAll<OWItem>())
             {
                 if (item != null && item.gameObject.scene.IsValid())
-                    _items[GetTransformPath(item.transform)] = item;
+                    RegisterInCache(_items, item.transform, item);
             }
 
             foreach (var raft in Resources.FindObjectsOfTypeAll<RaftController>())
             {
                 if (raft != null && raft.gameObject.scene.IsValid())
-                    _rafts[GetTransformPath(raft.transform)] = raft;
+                    RegisterInCache(_rafts, raft.transform, raft);
             }
 
             foreach (var carrier in Resources.FindObjectsOfTypeAll<RaftCarrier>())
             {
                 if (carrier != null && carrier.gameObject.scene.IsValid())
-                    _raftCarriers[GetTransformPath(carrier.transform)] = carrier;
+                    RegisterInCache(_raftCarriers, carrier.transform, carrier);
             }
 
             foreach (var airlock in Resources.FindObjectsOfTypeAll<GhostAirlock>())
             {
                 if (airlock != null && airlock.gameObject.scene.IsValid())
-                    _ghostAirlocks[GetTransformPath(airlock.transform)] = airlock;
+                    RegisterInCache(_ghostAirlocks, airlock.transform, airlock);
             }
 
             foreach (var pf in Resources.FindObjectsOfTypeAll<PictureFrameDoorInterface>())
             {
                 if (pf != null && pf.gameObject.scene.IsValid())
-                    _pictureFrames[GetTransformPath(pf.transform)] = pf;
+                    RegisterInCache(_pictureFrames, pf.transform, pf);
             }
 
             foreach (var lcd in Resources.FindObjectsOfTypeAll<LightCodeDoor>())
             {
                 if (lcd != null && lcd.gameObject.scene.IsValid())
-                    _lightCodeDoors[GetTransformPath(lcd.transform)] = lcd;
+                    RegisterInCache(_lightCodeDoors, lcd.transform, lcd);
             }
 
             foreach (var proj in Resources.FindObjectsOfTypeAll<DreamObjectProjector>())
             {
                 if (proj != null && proj.gameObject.scene.IsValid())
-                    _dreamProjectors[GetTransformPath(proj.transform)] = proj;
+                    RegisterInCache(_dreamProjectors, proj.transform, proj);
             }
 
             foreach (var dp in Resources.FindObjectsOfTypeAll<DreamObjectProjection>())
             {
                 if (dp != null && dp.gameObject.scene.IsValid())
-                    _dreamProjections[GetTransformPath(dp.transform)] = dp;
+                    RegisterInCache(_dreamProjections, dp.transform, dp);
             }
 
             foreach (var tp in Resources.FindObjectsOfTypeAll<DreamTorchRealityProjector>())
             {
                 if (tp != null && tp.gameObject.scene.IsValid())
-                    _torchProjectors[GetTransformPath(tp.transform)] = tp;
+                    RegisterInCache(_torchProjectors, tp.transform, tp);
             }
 
             foreach (var dock in Resources.FindObjectsOfTypeAll<RaftDock>())
             {
                 if (dock != null && dock.gameObject.scene.IsValid())
-                    _raftDocks[GetTransformPath(dock.transform)] = dock;
+                    RegisterInCache(_raftDocks, dock.transform, dock);
             }
 
             foreach (var hatch in Resources.FindObjectsOfTypeAll<HatchController>())
             {
                 if (hatch != null && hatch.gameObject.scene.IsValid())
-                    _shipHatches[GetTransformPath(hatch.transform)] = hatch;
+                    RegisterInCache(_shipHatches, hatch.transform, hatch);
             }
 
             foreach (var tb in Resources.FindObjectsOfTypeAll<ShipTractorBeamSwitch>())
             {
                 if (tb != null && tb.gameObject.scene.IsValid())
-                    _tractorBeams[GetTransformPath(tb.transform)] = tb;
+                    RegisterInCache(_tractorBeams, tb.transform, tb);
             }
 
             foreach (var ge in Resources.FindObjectsOfTypeAll<AbstractGhostElevatorInterface>())
             {
                 if (ge != null && ge.gameObject.scene.IsValid())
-                    _ghostElevators[GetTransformPath(ge.transform)] = ge;
+                    RegisterInCache(_ghostElevators, ge.transform, ge);
             }
 
             foreach (var pe in Resources.FindObjectsOfTypeAll<PrisonCellElevator>())
             {
                 if (pe != null && pe.gameObject.scene.IsValid())
-                    _prisonElevators[GetTransformPath(pe.transform)] = pe;
+                    RegisterInCache(_prisonElevators, pe.transform, pe);
             }
 
             foreach (var ws in Resources.FindObjectsOfTypeAll<WineCellarSwitch>())
             {
                 if (ws != null && ws.gameObject.scene.IsValid())
-                    _wineSwitches[GetTransformPath(ws.transform)] = ws;
+                    RegisterInCache(_wineSwitches, ws.transform, ws);
+            }
+
+            foreach (var nDoor in Resources.FindObjectsOfTypeAll<NomaiMultiPartDoor>())
+            {
+                if (nDoor != null && nDoor.gameObject.scene.IsValid())
+                    RegisterInCache(_nomaiDoors, nDoor.transform, nDoor);
+            }
+
+            foreach (var sp in Resources.FindObjectsOfTypeAll<SlideProjector>())
+            {
+                if (sp != null && sp.gameObject.scene.IsValid())
+                    RegisterInCache(_slideProjectors, sp.transform, sp);
+            }
+
+            if (!_messengersRegistered)
+            {
+                try
+                {
+                    GlobalMessenger.AddListener("EnterDreamWorld", OnEnterDreamWorld);
+                    GlobalMessenger.AddListener("ExitDreamWorld", OnExitDreamWorld);
+                    GlobalMessenger.AddListener("WarpPlayer", OnWarpPlayer);
+                    _messengersRegistered = true;
+                }
+                catch { }
             }
 
             _cachesBuilt = true;
             ReapplyKnownStates();
         }
 
+        private static void EnsureBuiltAndReapply()
+        {
+            if (!_cachesBuilt)
+                RebuildWorldCaches();
+            else
+                ReapplyKnownStates();
+        }
+
+        private static void OnEnterDreamWorld() => EnsureBuiltAndReapply();
+
+        private static void OnExitDreamWorld() => EnsureBuiltAndReapply();
+
+        private static void OnWarpPlayer() => EnsureBuiltAndReapply();
+
         private static void RecordWorldState(WorldObjectStatePacket pkt)
         {
             if (pkt == null || string.IsNullOrEmpty(pkt.ObjectPath))
                 return;
-            // Do not replay transient carrier triggers across reloads
-            if (pkt.Kind == WorldObjectKind.RaftCarrier || pkt.Kind == WorldObjectKind.RaftDock)
+            // Do not replay transient relative triggers across reloads/warps
+            if (pkt.Kind == WorldObjectKind.RaftCarrier || pkt.Kind == WorldObjectKind.RaftDock || pkt.Kind == WorldObjectKind.SlideProjector)
                 return;
             _knownWorldStates[$"{(byte)pkt.Kind}:{pkt.ObjectPath}"] = pkt;
         }
 
-        private static void ReapplyKnownStates()
+        public static void ReapplyKnownStates()
         {
             if (_knownWorldStates.Count == 0 && _knownSocketStates.Count == 0)
                 return;
@@ -570,6 +625,8 @@ namespace OWDirectMP.Mod
             _ghostElevators.Clear();
             _prisonElevators.Clear();
             _wineSwitches.Clear();
+            _nomaiDoors.Clear();
+            _slideProjectors.Clear();
             _sharedShipAttachPoint = null;
             _isBuckledToShip = false;
             _cachesBuilt = false;
@@ -588,10 +645,48 @@ namespace OWDirectMP.Mod
             Transform? curr = tf;
             while (curr != null)
             {
-                segments.Push($"{curr.name}[{curr.GetSiblingIndex()}]");
+                if (curr.parent == null)
+                    segments.Push(curr.name);
+                else
+                    segments.Push($"{curr.name}[{curr.GetSiblingIndex()}]");
                 curr = curr.parent;
             }
             return "/" + string.Join("/", segments);
+        }
+
+        public static string NormalizePath(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return string.Empty;
+            int firstSlash = path.IndexOf('/', 1);
+            if (firstSlash < 0)
+            {
+                int bracket = path.IndexOf('[');
+                return bracket > 0 ? path.Substring(0, bracket) : path;
+            }
+            string rootPart = path.Substring(1, firstSlash - 1);
+            int b = rootPart.IndexOf('[');
+            if (b > 0) rootPart = rootPart.Substring(0, b);
+            return "/" + rootPart + path.Substring(firstSlash);
+        }
+
+        private static bool TryFind<T>(Dictionary<string, T> dict, string path, out T? val) where T : class
+        {
+            if (dict.TryGetValue(path, out val))
+                return true;
+            string norm = NormalizePath(path);
+            if (!string.Equals(norm, path, StringComparison.Ordinal) && dict.TryGetValue(norm, out val))
+                return true;
+            val = null;
+            return false;
+        }
+
+        private static void RegisterInCache<T>(Dictionary<string, T> dict, Transform tf, T item)
+        {
+            string path = GetTransformPath(tf);
+            dict[path] = item;
+            string norm = NormalizePath(path);
+            if (!string.Equals(norm, path, StringComparison.Ordinal))
+                dict[norm] = item;
         }
 
         public static List<string> CollectLocalRevealedFacts()
@@ -685,19 +780,22 @@ namespace OWDirectMP.Mod
                 switch (obj.Kind)
                 {
                     case WorldObjectKind.Door:
-                        if (_doors.TryGetValue(obj.ObjectPath, out AbstractDoor? door) && door != null)
+                        var playerTf = Locator.GetPlayerTransform();
+                        if (TryFind(_doors, obj.ObjectPath, out AbstractDoor? door) && door != null)
                         {
                             bool shouldOpen = obj.StateValue == 1;
-                            if (obj.Immediate)
+                            bool farAway = playerTf != null && (playerTf.position - door.transform.position).sqrMagnitude > 1600f;
+                            if (obj.Immediate || farAway)
                                 door.SetOpenImmediate(shouldOpen);
                             else if (shouldOpen && !door.IsOpen())
                                 door.Open();
                             else if (!shouldOpen && door.IsOpen())
                                 door.Close();
                         }
-                        else if (_ghostAirlocks.TryGetValue(obj.ObjectPath, out GhostAirlock? airlock) && airlock != null)
+                        else if (TryFind(_ghostAirlocks, obj.ObjectPath, out GhostAirlock? airlock) && airlock != null)
                         {
-                            if (obj.Immediate && GhostAirlockSetOpenImmediate != null)
+                            bool farAway = playerTf != null && (playerTf.position - airlock.transform.position).sqrMagnitude > 1600f;
+                            if ((obj.Immediate || farAway) && GhostAirlockSetOpenImmediate != null)
                             {
                                 GhostAirlockSetOpenImmediate.Invoke(airlock, new object[] { obj.StateValue == 1 });
                             }
@@ -724,7 +822,7 @@ namespace OWDirectMP.Mod
                                     iface.SetStartingPosition(false);
                             }
                         }
-                        else if (_pictureFrames.TryGetValue(obj.ObjectPath, out PictureFrameDoorInterface? pf) && pf != null)
+                        else if (TryFind(_pictureFrames, obj.ObjectPath, out PictureFrameDoorInterface? pf) && pf != null)
                         {
                             bool shouldOpen = obj.StateValue == 1;
                             var pfDoor = PictureFrameDoorField?.GetValue(pf) as RotatingDoor;
@@ -733,11 +831,11 @@ namespace OWDirectMP.Mod
                             else
                                 PictureFrameUpdatePrompt?.Invoke(pf, null);
                         }
-                        else if (_lightCodeDoors.TryGetValue(obj.ObjectPath, out LightCodeDoor? lcd) && lcd != null)
+                        else if (TryFind(_lightCodeDoors, obj.ObjectPath, out LightCodeDoor? lcd) && lcd != null)
                         {
                             LightCodeDoorSetActive?.Invoke(lcd, new object[] { obj.StateValue == 1 });
                         }
-                        else if (_ghostDoors.TryGetValue(obj.ObjectPath, out AbstractGhostDoorInterface? ghostDoor) && ghostDoor != null)
+                        else if (TryFind(_ghostDoors, obj.ObjectPath, out AbstractGhostDoorInterface? ghostDoor) && ghostDoor != null)
                         {
                             bool shouldOpen = obj.StateValue == 1;
                             ghostDoor.SetStartingPosition(shouldOpen);
@@ -749,10 +847,10 @@ namespace OWDirectMP.Mod
                         break;
 
                     case WorldObjectKind.NomaiSlot:
-                        if (_slots.TryGetValue(obj.ObjectPath, out NomaiInterfaceSlot? slot) && slot != null)
+                        if (TryFind(_slots, obj.ObjectPath, out NomaiInterfaceSlot? slot) && slot != null)
                         {
                             if (obj.StateValue == 1 && !string.IsNullOrEmpty(obj.TargetPath) &&
-                                _orbs.TryGetValue(obj.TargetPath, out NomaiInterfaceOrb? orb) && orb != null)
+                                TryFind(_orbs, obj.TargetPath, out NomaiInterfaceOrb? orb) && orb != null)
                             {
                                 if (!slot.IsActivated() || slot.GetOccupyingInterfaceOrb() != orb)
                                     orb.SetOrbPosition(slot.transform.position);
@@ -761,7 +859,7 @@ namespace OWDirectMP.Mod
                         break;
 
                     case WorldObjectKind.Campfire:
-                        if (_campfires.TryGetValue(obj.ObjectPath, out Campfire? cf) && cf != null)
+                        if (TryFind(_campfires, obj.ObjectPath, out Campfire? cf) && cf != null)
                         {
                             var targetState = (Campfire.State)obj.StateValue;
                             if (cf.GetState() != targetState)
@@ -770,21 +868,21 @@ namespace OWDirectMP.Mod
                         break;
 
                     case WorldObjectKind.Elevator:
-                        if (_elevators.TryGetValue(obj.ObjectPath, out CageElevator? elev) && elev != null)
+                        if (TryFind(_elevators, obj.ObjectPath, out CageElevator? elev) && elev != null)
                         {
                             elev.GoToDestination(obj.StateValue);
                         }
                         break;
 
                     case WorldObjectKind.DreamCandle:
-                        if (_candles.TryGetValue(obj.ObjectPath, out DreamCandle? candle) && candle != null)
+                        if (TryFind(_candles, obj.ObjectPath, out DreamCandle? candle) && candle != null)
                         {
                             candle.SetLit(obj.StateValue == 1, playAudio: !obj.Immediate, instant: obj.Immediate);
                         }
                         break;
 
                     case WorldObjectKind.GhostDoor:
-                        if (_ghostDoors.TryGetValue(obj.ObjectPath, out AbstractGhostDoorInterface? gd) && gd != null)
+                        if (TryFind(_ghostDoors, obj.ObjectPath, out AbstractGhostDoorInterface? gd) && gd != null)
                         {
                             bool shouldOpen = obj.StateValue == 1;
                             gd.SetStartingPosition(shouldOpen);
@@ -796,11 +894,11 @@ namespace OWDirectMP.Mod
                         break;
 
                     case WorldObjectKind.RaftCarrier:
-                        if (_raftCarriers.TryGetValue(obj.ObjectPath, out RaftCarrier? carrier) && carrier != null)
+                        if (TryFind(_raftCarriers, obj.ObjectPath, out RaftCarrier? carrier) && carrier != null)
                         {
                             RaftController? raft = null;
                             if (!string.IsNullOrEmpty(obj.TargetPath))
-                                _rafts.TryGetValue(obj.TargetPath, out raft);
+                                TryFind(_rafts, obj.TargetPath, out raft);
 
                             if (raft != null)
                             {
@@ -847,7 +945,7 @@ namespace OWDirectMP.Mod
                         break;
 
                     case WorldObjectKind.DreamObjectProjector:
-                        if (_dreamProjectors.TryGetValue(obj.ObjectPath, out DreamObjectProjector? proj) && proj != null)
+                        if (TryFind(_dreamProjectors, obj.ObjectPath, out DreamObjectProjector? proj) && proj != null)
                         {
                             bool targetLit = obj.StateValue == 1;
                             if (proj.isLit != targetLit)
@@ -858,7 +956,7 @@ namespace OWDirectMP.Mod
                         break;
 
                     case WorldObjectKind.DreamProjection:
-                        if (_dreamProjections.TryGetValue(obj.ObjectPath, out DreamObjectProjection? dp) && dp != null)
+                        if (TryFind(_dreamProjections, obj.ObjectPath, out DreamObjectProjection? dp) && dp != null)
                         {
                             bool shouldBeVisible = obj.StateValue == 1;
                             if (dp.IsVisible() != shouldBeVisible)
@@ -872,7 +970,7 @@ namespace OWDirectMP.Mod
                         break;
 
                     case WorldObjectKind.TorchProjector:
-                        if (_torchProjectors.TryGetValue(obj.ObjectPath, out DreamTorchRealityProjector? tp) && tp != null)
+                        if (TryFind(_torchProjectors, obj.ObjectPath, out DreamTorchRealityProjector? tp) && tp != null)
                         {
                             if (obj.StateValue == 1)
                                 TorchOnDetectLight?.Invoke(tp, null);
@@ -882,14 +980,14 @@ namespace OWDirectMP.Mod
                         break;
 
                     case WorldObjectKind.RaftDock:
-                        if (_raftDocks.TryGetValue(obj.ObjectPath, out RaftDock? dock) && dock != null)
+                        if (TryFind(_raftDocks, obj.ObjectPath, out RaftDock? dock) && dock != null)
                         {
                             RaftDockOnPressInteractMethod?.Invoke(dock, null);
                         }
                         break;
 
                     case WorldObjectKind.ShipHatch:
-                        if (_shipHatches.TryGetValue(obj.ObjectPath, out HatchController? hatch) && hatch != null)
+                        if (TryFind(_shipHatches, obj.ObjectPath, out HatchController? hatch) && hatch != null)
                         {
                             if (obj.StateValue == 1)
                                 HatchOpenMethod?.Invoke(hatch, null);
@@ -899,7 +997,7 @@ namespace OWDirectMP.Mod
                         break;
 
                     case WorldObjectKind.ShipTractorBeam:
-                        if (_tractorBeams.TryGetValue(obj.ObjectPath, out ShipTractorBeamSwitch? tb) && tb != null)
+                        if (TryFind(_tractorBeams, obj.ObjectPath, out ShipTractorBeamSwitch? tb) && tb != null)
                         {
                             if (obj.StateValue == 1)
                                 tb.ActivateTractorBeam();
@@ -909,7 +1007,7 @@ namespace OWDirectMP.Mod
                         break;
 
                     case WorldObjectKind.GhostElevator:
-                        if (_ghostElevators.TryGetValue(obj.ObjectPath, out AbstractGhostElevatorInterface? ge) && ge != null)
+                        if (TryFind(_ghostElevators, obj.ObjectPath, out AbstractGhostElevatorInterface? ge) && ge != null)
                         {
                             if (obj.StateValue == 1)
                                 GhostElevCallUp?.Invoke(ge, null);
@@ -921,16 +1019,38 @@ namespace OWDirectMP.Mod
                         break;
 
                     case WorldObjectKind.PrisonCellElevator:
-                        if (_prisonElevators.TryGetValue(obj.ObjectPath, out PrisonCellElevator? pe) && pe != null)
+                        if (TryFind(_prisonElevators, obj.ObjectPath, out PrisonCellElevator? pe) && pe != null)
                         {
                             PrisonElevCallToFloor?.Invoke(pe, new object[] { obj.StateValue });
                         }
                         break;
 
                     case WorldObjectKind.WineCellarSwitch:
-                        if (_wineSwitches.TryGetValue(obj.ObjectPath, out WineCellarSwitch? ws) && ws != null)
+                        if (TryFind(_wineSwitches, obj.ObjectPath, out WineCellarSwitch? ws) && ws != null)
                         {
                             WineSwitchOnPressInteract?.Invoke(ws, null);
+                        }
+                        break;
+
+                    case WorldObjectKind.NomaiMultiPartDoor:
+                        if (TryFind(_nomaiDoors, obj.ObjectPath, out NomaiMultiPartDoor? nDoor) && nDoor != null)
+                        {
+                            if (obj.StateValue == 1)
+                                nDoor.Open(null);
+                            else if (obj.StateValue == 0)
+                                nDoor.Close(null);
+                            else if (obj.StateValue == 2)
+                                nDoor.Cycle(null);
+                        }
+                        break;
+
+                    case WorldObjectKind.SlideProjector:
+                        if (TryFind(_slideProjectors, obj.ObjectPath, out SlideProjector? sp) && sp != null)
+                        {
+                            if (obj.StateValue == 1)
+                                SlideProjectorNextSlideMethod?.Invoke(sp, null);
+                            else if (obj.StateValue == 2 || obj.StateValue == -1)
+                                SlideProjectorPrevSlideMethod?.Invoke(sp, null);
                         }
                         break;
                 }
@@ -959,11 +1079,11 @@ namespace OWDirectMP.Mod
 
             RunSuppressed(() =>
             {
-                if (_itemSockets.TryGetValue(sync.SocketPath, out OWItemSocket? socket) && socket != null)
+                if (TryFind(_itemSockets, sync.SocketPath, out OWItemSocket? socket) && socket != null)
                 {
                     if (sync.IsSocketed)
                     {
-                        if (!string.IsNullOrEmpty(sync.ItemPath) && _items.TryGetValue(sync.ItemPath, out OWItem? item) && item != null)
+                        if (!string.IsNullOrEmpty(sync.ItemPath) && TryFind(_items, sync.ItemPath, out OWItem? item) && item != null)
                         {
                             if (socket.GetSocketedItem() != item)
                             {
@@ -1042,7 +1162,7 @@ namespace OWDirectMP.Mod
 
             foreach (var kvp in _remoteRaftStates)
             {
-                if (!_rafts.TryGetValue(kvp.Key, out RaftController? raft) || raft == null)
+                if (!TryFind(_rafts, kvp.Key, out RaftController? raft) || raft == null)
                     continue;
 
                 var state = kvp.Value;
@@ -1581,6 +1701,145 @@ namespace OWDirectMP.Mod
                 if (!SuppressNetworkSend)
                     OnLocalLoopRestarted?.Invoke();
             }
+        }
+
+        [HarmonyPatch(typeof(NomaiMultiPartDoor), nameof(NomaiMultiPartDoor.Open))]
+        private static class NomaiMultiPartDoorOpenPatch
+        {
+            private static void Postfix(NomaiMultiPartDoor __instance) =>
+                NotifyObject(__instance, WorldObjectKind.NomaiMultiPartDoor, 1);
+        }
+
+        [HarmonyPatch(typeof(NomaiMultiPartDoor), nameof(NomaiMultiPartDoor.Close))]
+        private static class NomaiMultiPartDoorClosePatch
+        {
+            private static void Postfix(NomaiMultiPartDoor __instance) =>
+                NotifyObject(__instance, WorldObjectKind.NomaiMultiPartDoor, 0);
+        }
+
+        [HarmonyPatch(typeof(NomaiMultiPartDoor), nameof(NomaiMultiPartDoor.Cycle))]
+        private static class NomaiMultiPartDoorCyclePatch
+        {
+            private static void Postfix(NomaiMultiPartDoor __instance) =>
+                NotifyObject(__instance, WorldObjectKind.NomaiMultiPartDoor, 2);
+        }
+
+        [HarmonyPatch(typeof(SlideProjector), "NextSlide")]
+        private static class SlideProjectorNextSlidePatch
+        {
+            private static void Postfix(SlideProjector __instance) =>
+                NotifyObject(__instance, WorldObjectKind.SlideProjector, 1);
+        }
+
+        [HarmonyPatch(typeof(SlideProjector), "PreviousSlide")]
+        private static class SlideProjectorPrevSlidePatch
+        {
+            private static void Postfix(SlideProjector __instance) =>
+                NotifyObject(__instance, WorldObjectKind.SlideProjector, 2);
+        }
+
+        [HarmonyPatch(typeof(SingleLightSensor), "UpdateIllumination")]
+        private static class SingleLightSensorUpdateIlluminationPatch
+        {
+            private static void Postfix(SingleLightSensor __instance)
+            {
+                if (__instance == null || !__instance.gameObject.scene.IsValid())
+                    return;
+
+                if (SingleLightSensorIlluminatedField == null)
+                    return;
+
+                // If native code already detected illumination from local player, nothing to do
+                if ((bool)SingleLightSensorIlluminatedField.GetValue(__instance))
+                    return;
+
+                // Check if sensor is configured to detect flashlights
+                if (SingleLightSensorDetectFlashlightField != null && !(bool)SingleLightSensorDetectFlashlightField.GetValue(__instance))
+                    return;
+
+                var proxies = RemotePlayerProxy.ActiveProxies;
+                if (proxies == null || proxies.Count == 0)
+                    return;
+
+                Vector3 sensorOffset = SingleLightSensorLocalOffsetField != null ? (Vector3)SingleLightSensorLocalOffsetField.GetValue(__instance) : Vector3.zero;
+                Vector3 sensorPos = __instance.transform.TransformPoint(sensorOffset);
+
+                float maxDist = SingleLightSensorMaxDistanceField != null ? (float)SingleLightSensorMaxDistanceField.GetValue(__instance) : 30f;
+                if (maxDist <= 0.01f) maxDist = 30f;
+                float maxDistSqr = maxDist * maxDist;
+
+                bool directional = SingleLightSensorDirectionalField != null && (bool)SingleLightSensorDirectionalField.GetValue(__instance);
+                Vector3 localDir = SingleLightSensorLocalDirField != null ? (Vector3)SingleLightSensorLocalDirField.GetValue(__instance) : Vector3.forward;
+                float detectAngle = SingleLightSensorDetectionAngleField != null ? (float)SingleLightSensorDetectionAngleField.GetValue(__instance) : 60f;
+                bool checkOcclusion = SingleLightSensorCheckOcclusionField == null || (bool)SingleLightSensorCheckOcclusionField.GetValue(__instance);
+
+                for (int i = 0; i < proxies.Count; i++)
+                {
+                    var proxy = proxies[i];
+                    if (proxy == null || !proxy.FlashlightOn)
+                        continue;
+
+                    Vector3 toSensor = sensorPos - proxy.FlashlightPosition;
+                    float sqrDist = toSensor.sqrMagnitude;
+                    if (sqrDist > maxDistSqr || sqrDist < 0.001f)
+                        continue;
+
+                    float dist = Mathf.Sqrt(sqrDist);
+                    Vector3 dirToSensor = toSensor / dist;
+
+                    // Flashlight beam angle check (~30 deg cone)
+                    if (Vector3.Angle(proxy.FlashlightForward, dirToSensor) > 30f)
+                        continue;
+
+                    Vector3 sensorWorldDir = directional ? __instance.transform.TransformDirection(localDir) : dirToSensor;
+
+                    // Directional sensor acceptance angle check
+                    if (directional)
+                    {
+                        if (Vector3.Angle(sensorWorldDir, -dirToSensor) > detectAngle)
+                            continue;
+                    }
+
+                    // Occlusion check
+                    if (checkOcclusion)
+                    {
+                        if (SingleLightSensorCheckOcclusionMethod != null)
+                        {
+                            try
+                            {
+                                bool isOccluded = (bool)SingleLightSensorCheckOcclusionMethod.Invoke(__instance, new object[] { proxy.FlashlightPosition, sensorPos, sensorWorldDir, true });
+                                if (isOccluded)
+                                    continue;
+                            }
+                            catch
+                            {
+                                if (Physics.Raycast(proxy.FlashlightPosition, dirToSensor, dist - 0.1f, OWLayerMask.physicalMask))
+                                    continue;
+                            }
+                        }
+                        else if (Physics.Raycast(proxy.FlashlightPosition, dirToSensor, dist - 0.1f, OWLayerMask.physicalMask))
+                        {
+                            continue;
+                        }
+                    }
+
+                    // Successfully illuminated by remote player!
+                    SingleLightSensorIlluminatedField.SetValue(__instance, true);
+                    break;
+                }
+            }
+        }
+
+        [HarmonyPatch(typeof(DreamWorldController), nameof(DreamWorldController.SpawnInDreamWorld))]
+        private static class DreamWorldSpawnPatch
+        {
+            private static void Postfix() => EnsureBuiltAndReapply();
+        }
+
+        [HarmonyPatch(typeof(DreamWorldController), nameof(DreamWorldController.EnterDreamWorld))]
+        private static class DreamWorldEnterPatch
+        {
+            private static void Postfix() => EnsureBuiltAndReapply();
         }
     }
 }

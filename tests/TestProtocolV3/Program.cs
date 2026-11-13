@@ -162,6 +162,43 @@ class Program
                 throw new Exception($"PassengerSync payload mismatch");
             Console.WriteLine("[PASS] Alice received PassengerSync (Bob boarded Alice's ship)");
 
+            // Test NomaiMultiPartDoor & SlideProjector Sync
+            var nomaiDoorPkt = new WorldObjectStatePacket
+            {
+                Kind = WorldObjectKind.NomaiMultiPartDoor,
+                ObjectPath = "/Sector/AirlockDoor_0",
+                StateValue = 1,
+                Immediate = false
+            };
+            byte[] doorBytes = PacketSerializer.SerializeWorldObjectState(nomaiDoorPkt);
+            await stream1.WriteAsync(doorBytes, 0, doorBytes.Length);
+
+            var frameBobDoor = await PacketSerializer.ReadFrameAsync(stream2, CancellationToken.None);
+            if (!frameBobDoor.HasValue || frameBobDoor.Value.Type != PacketType.WorldObjectState)
+                throw new Exception($"Expected WorldObjectState on Bob, got {frameBobDoor?.Type}");
+            var recvDoor = PacketSerializer.DeserializeWorldObjectState(frameBobDoor.Value.Payload);
+            if (recvDoor.Kind != WorldObjectKind.NomaiMultiPartDoor || recvDoor.ObjectPath != "/Sector/AirlockDoor_0" || recvDoor.StateValue != 1)
+                throw new Exception("NomaiMultiPartDoor sync payload mismatch");
+            Console.WriteLine("[PASS] Bob received NomaiMultiPartDoor sync successfully");
+
+            var slidePkt = new WorldObjectStatePacket
+            {
+                Kind = WorldObjectKind.SlideProjector,
+                ObjectPath = "/Sector/SlideProjector_Library",
+                StateValue = 1,
+                Immediate = false
+            };
+            byte[] slideBytes = PacketSerializer.SerializeWorldObjectState(slidePkt);
+            await stream2.WriteAsync(slideBytes, 0, slideBytes.Length);
+
+            var frameAliceSlide = await PacketSerializer.ReadFrameAsync(stream1, CancellationToken.None);
+            if (!frameAliceSlide.HasValue || frameAliceSlide.Value.Type != PacketType.WorldObjectState)
+                throw new Exception($"Expected WorldObjectState on Alice, got {frameAliceSlide?.Type}");
+            var recvSlide = PacketSerializer.DeserializeWorldObjectState(frameAliceSlide.Value.Payload);
+            if (recvSlide.Kind != WorldObjectKind.SlideProjector || recvSlide.ObjectPath != "/Sector/SlideProjector_Library" || recvSlide.StateValue != 1)
+                throw new Exception("SlideProjector sync payload mismatch");
+            Console.WriteLine("[PASS] Alice received SlideProjector sync successfully");
+
             // Test Late Joiner (Client 3 - Charlie):
             // Charlie connects and must receive the active scroll socket, raft state, AND active passenger state!
             using var client3 = new TcpClient();
@@ -195,6 +232,14 @@ class Program
             if (snapCharlie.Rafts == null || snapCharlie.Rafts.Count == 0 || snapCharlie.Rafts[0].RaftPath != "/RingWorld/Raft_HiddenGorge")
                 throw new Exception("Charlie did not receive saved Raft in WorldStateSnapshot");
             Console.WriteLine($"[PASS] Charlie snapshot verified: {snapCharlie.Rafts.Count} Raft(s)");
+
+            if (snapCharlie.ObjectStates == null || snapCharlie.ObjectStates.Count < 2)
+                throw new Exception("Charlie did not receive saved WorldObject states in WorldStateSnapshot");
+            bool hasDoor = snapCharlie.ObjectStates.Exists(o => o.Kind == WorldObjectKind.NomaiMultiPartDoor && o.ObjectPath == "/Sector/AirlockDoor_0" && o.StateValue == 1);
+            bool hasSlide = snapCharlie.ObjectStates.Exists(o => o.Kind == WorldObjectKind.SlideProjector && o.ObjectPath == "/Sector/SlideProjector_Library" && o.StateValue == 1);
+            if (!hasDoor || !hasSlide)
+                throw new Exception($"Missing world object state in Charlie snapshot: hasDoor={hasDoor}, hasSlide={hasSlide}");
+            Console.WriteLine($"[PASS] Charlie snapshot verified: {snapCharlie.ObjectStates.Count} ObjectState(s) including NomaiDoor and SlideProjector");
 
             // Charlie receives active passenger state
             var frameCharliePax = await PacketSerializer.ReadFrameAsync(stream3, CancellationToken.None);

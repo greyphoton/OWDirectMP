@@ -341,6 +341,7 @@ namespace OWDirectMP.Mod
 
                 SyncEnvironmentPostWarp(localBody, refAstro, destPos, targetRot, matchVel);
                 Physics.SyncTransforms();
+                SharedWorldManager.ReapplyKnownStates();
 
                 _menuUI?.SetMenuOpen(false);
                 string label = toShip ? $"{proxy.PlayerName}'s ship" : proxy.PlayerName;

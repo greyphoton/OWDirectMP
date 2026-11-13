@@ -29,6 +29,9 @@ namespace OWDirectMP.Mod
 
         public static bool SuppressRemoteShipProxies { get; set; } = true;
 
+        private static readonly List<RemotePlayerProxy> _activeProxies = new List<RemotePlayerProxy>();
+        public static IReadOnlyList<RemotePlayerProxy> ActiveProxies => _activeProxies;
+
         public uint PlayerId { get; }
         public string PlayerName { get; }
 
@@ -87,6 +90,9 @@ namespace OWDirectMP.Mod
         public bool IsInShip => (_playerFlags & PlayerStateFlags.InShip) != 0;
         public bool IsAtFlightConsole => (_playerFlags & PlayerStateFlags.AtFlightConsole) != 0;
         public bool IsDead => (_playerFlags & PlayerStateFlags.IsDead) != 0;
+        public bool FlashlightOn => (_playerFlags & PlayerStateFlags.FlashlightOn) != 0 && !IsInShip && !IsDead && _playerRoot != null && _playerRoot.activeSelf;
+        public Vector3 FlashlightPosition => _flashlight != null ? _flashlight.transform.position : (_playerRoot != null ? _playerRoot.transform.position : Vector3.zero);
+        public Vector3 FlashlightForward => _flashlight != null ? _flashlight.transform.forward : (_playerRoot != null ? _playerRoot.transform.forward : Vector3.forward);
         public GameObject ShipRoot => _shipRoot;
         public Transform PlayerTransform => _playerRoot.transform;
         public Vector3 PlayerVelocity => _playerTargetVel;
@@ -161,6 +167,8 @@ namespace OWDirectMP.Mod
 
             (_probeNameTagTransform, _) = CreateNameTag(_probeRoot.transform, $"Scout [{playerName}]", new Vector3(0f, 0.75f, 0f), _accentColor);
             _probeRoot.SetActive(false);
+
+            _activeProxies.Add(this);
         }
 
         private void BuildPlayerVisual()
@@ -610,6 +618,7 @@ namespace OWDirectMP.Mod
 
         public void Destroy()
         {
+            _activeProxies.Remove(this);
             ClearPlayerVisual();
             ClearShipVisual();
             ClearMaterialList(_probeFallbackMaterials);

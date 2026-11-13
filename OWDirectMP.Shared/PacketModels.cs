@@ -64,7 +64,9 @@ namespace OWDirectMP.Shared
         GhostElevator = 13,
         PrisonCellElevator = 14,
         WineCellarSwitch = 15,
-        TorchProjector = 16
+        TorchProjector = 16,
+        NomaiMultiPartDoor = 17,
+        SlideProjector = 18
     }
 
     public enum PlayerActionType : byte
