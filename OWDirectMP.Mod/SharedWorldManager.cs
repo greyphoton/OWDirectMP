@@ -512,14 +512,16 @@ namespace OWDirectMP.Mod
             if (_knownWorldStates.Count == 0 && _knownSocketStates.Count == 0)
                 return;
 
-            foreach (var pkt in _knownWorldStates.Values)
+            var worldSnapshot = new List<WorldObjectStatePacket>(_knownWorldStates.Values);
+            for (int i = 0; i < worldSnapshot.Count; i++)
             {
-                ApplyWorldObjectState(pkt);
+                ApplyWorldObjectState(worldSnapshot[i]);
             }
 
-            foreach (var sock in _knownSocketStates.Values)
+            var socketSnapshot = new List<ItemSocketSyncPacket>(_knownSocketStates.Values);
+            for (int i = 0; i < socketSnapshot.Count; i++)
             {
-                ApplyItemSocketSync(sock);
+                ApplyItemSocketSync(socketSnapshot[i]);
             }
         }
 

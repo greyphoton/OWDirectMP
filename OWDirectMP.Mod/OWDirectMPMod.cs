@@ -100,10 +100,17 @@ namespace OWDirectMP.Mod
                 if (_menuUI != null)
                     _menuUI.IsPassengerMode = false;
 
-                AstroSyncHelper.RefreshCache();
-                SharedWorldManager.RebuildWorldCaches();
-                ModelTemplateCache.EnsureTemplates(LogInfo);
                 EnsureUI();
+                AstroSyncHelper.RefreshCache();
+                try
+                {
+                    SharedWorldManager.RebuildWorldCaches();
+                }
+                catch (Exception ex)
+                {
+                    ModHelper.Console.WriteLine($"[OWDirectMP] RebuildWorldCaches warning: {ex.Message}", MessageType.Warning);
+                }
+                ModelTemplateCache.EnsureTemplates(LogInfo);
 
                 if (_autoConnect && !_netClient.IsConnected)
                 {
