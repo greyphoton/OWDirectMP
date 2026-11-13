@@ -38,6 +38,10 @@ namespace OWDirectMP.Mod
         // Player visual objects
         private readonly GameObject _playerRoot;
         private GameObject? _playerVisual;
+        private GameObject? _suitedVisualGroup;
+        private GameObject? _unsuitedVisualGroup;
+        private GameObject? _fallbackHelmetVisor;
+        private GameObject? _fallbackJetpackPack;
         private Animator? _playerAnimator;
         private GameObject? _fallbackJetpackFlame;
         private GameObject? _flashlightBulb;
@@ -193,6 +197,14 @@ namespace OWDirectMP.Mod
                 _playerVisual = realVisual;
                 _playerAnimator = realVisual.GetComponentInChildren<Animator>(true);
 
+                foreach (var tf in realVisual.GetComponentsInChildren<Transform>(true))
+                {
+                    if (tf.name.Contains(ModelTemplateCache.SuitedGroupTag))
+                        _suitedVisualGroup = tf.gameObject;
+                    else if (tf.name.Contains(ModelTemplateCache.UnsuitedGroupTag))
+                        _unsuitedVisualGroup = tf.gameObject;
+                }
+
                 foreach (var r in realVisual.GetComponentsInChildren<Renderer>(true))
                 {
                     if (r.gameObject.name.Contains(ModelTemplateCache.ThrusterTag))
@@ -217,6 +229,7 @@ namespace OWDirectMP.Mod
                         unlit: true);
                     _fallbackJetpackFlame.SetActive(false);
                 }
+                UpdateSuitVisualState((_playerFlags & PlayerStateFlags.WearingSuit) != 0);
                 return;
             }
 
@@ -230,10 +243,11 @@ namespace OWDirectMP.Mod
                 new Vector3(0f, -0.05f, 0f), new Vector3(0.55f, 0.65f, 0.45f), _playerFallbackMaterials);
             CreateFallbackPart(PrimitiveType.Sphere, fallback.transform, new Color(0.92f, 0.92f, 0.94f),
                 new Vector3(0f, 0.72f, 0f), new Vector3(0.50f, 0.50f, 0.50f), _playerFallbackMaterials);
-            CreateFallbackPart(PrimitiveType.Cube, fallback.transform, new Color(0.08f, 0.25f, 0.35f),
+            _fallbackHelmetVisor = CreateFallbackPart(PrimitiveType.Cube, fallback.transform, new Color(0.08f, 0.25f, 0.35f),
                 new Vector3(0f, 0.72f, 0.20f), new Vector3(0.36f, 0.20f, 0.14f), _playerFallbackMaterials);
-            CreateFallbackPart(PrimitiveType.Cube, fallback.transform, new Color(0.28f, 0.30f, 0.34f),
+            _fallbackJetpackPack = CreateFallbackPart(PrimitiveType.Cube, fallback.transform, new Color(0.28f, 0.30f, 0.34f),
                 new Vector3(0f, 0.05f, -0.32f), new Vector3(0.46f, 0.62f, 0.26f), _playerFallbackMaterials);
+            UpdateSuitVisualState((_playerFlags & PlayerStateFlags.WearingSuit) != 0);
 
             _fallbackJetpackFlame = CreateFallbackPart(PrimitiveType.Sphere, fallback.transform, new Color(0.35f, 0.85f, 1f),
                 new Vector3(0f, -0.45f, -0.34f), new Vector3(0.28f, 0.45f, 0.28f), _playerFallbackMaterials, unlit: true);
@@ -521,7 +535,10 @@ namespace OWDirectMP.Mod
 
                 if (hasWorldPose)
                 {
-                    bool jetpackOn = (_playerFlags & PlayerStateFlags.JetpackOn) != 0;
+                    bool wearingSuit = (_playerFlags & PlayerStateFlags.WearingSuit) != 0;
+                    UpdateSuitVisualState(wearingSuit);
+
+                    bool jetpackOn = wearingSuit && (_playerFlags & PlayerStateFlags.JetpackOn) != 0;
                     worldPos = AdjustForGroundSurface(worldPos, worldRot, jetpackOn, inShip);
 
                     if (!_playerRoot.activeSelf)
@@ -720,9 +737,30 @@ namespace OWDirectMP.Mod
             if (_probeRoot != null) Object.Destroy(_probeRoot);
         }
 
+        private void UpdateSuitVisualState(bool wearingSuit)
+        {
+            if (_suitedVisualGroup != null && _unsuitedVisualGroup != null)
+            {
+                if (_suitedVisualGroup.activeSelf != wearingSuit)
+                    _suitedVisualGroup.SetActive(wearingSuit);
+                bool showUnsuited = !wearingSuit;
+                if (_unsuitedVisualGroup.activeSelf != showUnsuited)
+                    _unsuitedVisualGroup.SetActive(showUnsuited);
+            }
+
+            if (_fallbackHelmetVisor != null && _fallbackHelmetVisor.activeSelf != wearingSuit)
+                _fallbackHelmetVisor.SetActive(wearingSuit);
+            if (_fallbackJetpackPack != null && _fallbackJetpackPack.activeSelf != wearingSuit)
+                _fallbackJetpackPack.SetActive(wearingSuit);
+        }
+
         private void ClearPlayerVisual()
         {
             _playerThrusterRenderers.Clear();
+            _suitedVisualGroup = null;
+            _unsuitedVisualGroup = null;
+            _fallbackHelmetVisor = null;
+            _fallbackJetpackPack = null;
             _playerAnimator = null;
             _fallbackJetpackFlame = null;
             _flashlightBulb = null;

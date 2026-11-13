@@ -16,6 +16,8 @@ namespace OWDirectMP.Mod
     public static class ModelTemplateCache
     {
         public const string ThrusterTag = "__OWMP_THRUSTER";
+        public const string SuitedGroupTag = "__OWMP_SUITED_GROUP";
+        public const string UnsuitedGroupTag = "__OWMP_UNSUITED_GROUP";
 
         private static readonly BindingFlags PrivateInstance = BindingFlags.Instance | BindingFlags.NonPublic;
 
@@ -140,12 +142,15 @@ namespace OWDirectMP.Mod
                 wrapper.SetActive(true);
 
                 bool suitedWasActive = suitedGroup != null && suitedGroup.activeSelf;
+                bool unsuitedWasActive = unsuitedGroup != null && unsuitedGroup.activeSelf;
                 GameObject clonedRoot;
                 Dictionary<Transform, Transform> srcToDstMap = new Dictionary<Transform, Transform>();
                 try
                 {
                     if (suitedGroup != null && !suitedWasActive)
                         suitedGroup.SetActive(true);
+                    if (unsuitedGroup != null && !unsuitedWasActive)
+                        unsuitedGroup.SetActive(true);
 
                     clonedRoot = CloneHierarchyVisual(animCtrl.transform, wrapper.transform, thrusterRenderers, srcToDstMap);
                     clonedRoot.transform.localPosition = new Vector3(0f, -1f, 0f);
@@ -156,6 +161,8 @@ namespace OWDirectMP.Mod
                 {
                     if (suitedGroup != null && suitedGroup.activeSelf != suitedWasActive)
                         suitedGroup.SetActive(suitedWasActive);
+                    if (unsuitedGroup != null && unsuitedGroup.activeSelf != unsuitedWasActive)
+                        unsuitedGroup.SetActive(unsuitedWasActive);
                 }
 
                 // Remap SkinnedMeshRenderer bones
@@ -197,13 +204,25 @@ namespace OWDirectMP.Mod
                 dstAnim.applyRootMotion = false;
                 dstAnim.enabled = true;
 
-                // Suited vs unsuited activation
+                // Suited vs unsuited activation & tagging for runtime switching
                 if (unsuitedGroup != null && srcToDstMap.TryGetValue(unsuitedGroup.transform, out var dstUnsuited))
                 {
+                    dstUnsuited.gameObject.name += UnsuitedGroupTag;
+                    foreach (var r in dstUnsuited.GetComponentsInChildren<Renderer>(true))
+                    {
+                        if (r.gameObject.name.Contains(ThrusterTag))
+                        {
+                            r.enabled = false;
+                            continue;
+                        }
+                        r.enabled = true;
+                        r.shadowCastingMode = ShadowCastingMode.On;
+                    }
                     dstUnsuited.gameObject.SetActive(false);
                 }
                 if (suitedGroup != null && srcToDstMap.TryGetValue(suitedGroup.transform, out var dstSuited))
                 {
+                    dstSuited.gameObject.name += SuitedGroupTag;
                     dstSuited.gameObject.SetActive(true);
                     foreach (var r in dstSuited.GetComponentsInChildren<Renderer>(true))
                     {

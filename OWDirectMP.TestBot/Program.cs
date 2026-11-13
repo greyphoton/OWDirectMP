@@ -22,6 +22,8 @@ namespace OWDirectMP.TestBot
         private static NetVec3 _botPos = new NetVec3(0f, 190f, 0f);
         private static NetQuat _targetRot = NetQuat.Identity;
         private static bool _hasTargetPlayer;
+        private static bool _playerWearingSuit;
+        private static bool? _suitOverride;
         private static bool _isAttachedToShip;
         private static bool _flashlightOn = true;
         private static bool _jetpackOn;
@@ -101,6 +103,7 @@ namespace OWDirectMP.TestBot
                                 if (ps.PlayerId != _localId)
                                 {
                                     _targetPlayerId = ps.PlayerId;
+                                    _playerWearingSuit = (ps.Flags & PlayerStateFlags.WearingSuit) != 0;
                                     if (_mode != BotMode.Stay || !_hasTargetPlayer || _targetRefBodyId == 0)
                                     {
                                         _targetRefBodyId = ps.RefBodyId;
@@ -305,9 +308,10 @@ namespace OWDirectMP.TestBot
                         }
                     }
 
-                    var flags = PlayerStateFlags.WearingSuit;
+                    bool wearingSuit = _suitOverride ?? (_playerWearingSuit || _jetpackOn || _mode == BotMode.Orbit);
+                    var flags = wearingSuit ? PlayerStateFlags.WearingSuit : PlayerStateFlags.None;
                     if (_flashlightOn) flags |= PlayerStateFlags.FlashlightOn;
-                    if (_jetpackOn || (!_isAttachedToShip && (_mode == BotMode.Orbit || distSq > 25f)))
+                    if (wearingSuit && (_jetpackOn || (!_isAttachedToShip && (_mode == BotMode.Orbit || distSq > 25f))))
                         flags |= PlayerStateFlags.JetpackOn;
                     if (_isAttachedToShip) flags |= PlayerStateFlags.InShip;
 
@@ -374,6 +378,21 @@ namespace OWDirectMP.TestBot
             {
                 _jetpackOn = false;
                 SendChat(stream, "Jetpack flames OFF.");
+            }
+            else if (cmd.Contains("suit on"))
+            {
+                _suitOverride = true;
+                SendChat(stream, "Spacesuit ON.");
+            }
+            else if (cmd.Contains("suit off"))
+            {
+                _suitOverride = false;
+                SendChat(stream, "Spacesuit OFF.");
+            }
+            else if (cmd.Contains("suit auto"))
+            {
+                _suitOverride = null;
+                SendChat(stream, "Spacesuit synced with you (AUTO).");
             }
             else if (cmd.Contains("attach") || cmd.Contains("buckle"))
             {
