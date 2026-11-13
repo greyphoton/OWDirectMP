@@ -15,6 +15,8 @@ namespace OWDirectMP.TestBot
         private static uint _localId;
         private static uint _targetPlayerId;
         private static int _targetRefBodyId = 2; // Timber Hearth default
+        private static NetVec3 _playerPos = new NetVec3(0f, 190f, 0f);
+        private static NetQuat _playerRot = NetQuat.Identity;
         private static NetVec3 _targetPos = new NetVec3(0f, 190f, 0f);
         private static NetVec3 _botPos = new NetVec3(0f, 190f, 0f);
         private static NetQuat _targetRot = NetQuat.Identity;
@@ -25,6 +27,7 @@ namespace OWDirectMP.TestBot
         private static bool _probeLaunched;
         private static BotMode _mode = BotMode.Follow;
         private static float _jumpVelY;
+        private static float _jumpHeight;
 
         public static async Task<int> Main(string[] args)
         {
@@ -97,21 +100,20 @@ namespace OWDirectMP.TestBot
                                 if (ps.PlayerId != _localId)
                                 {
                                     _targetPlayerId = ps.PlayerId;
-                                    if (_mode != BotMode.Stay || _targetRefBodyId == 0)
+                                    if (_mode != BotMode.Stay || !_hasTargetPlayer || _targetRefBodyId == 0)
                                     {
                                         _targetRefBodyId = ps.RefBodyId;
+                                        _playerPos = ps.Position;
+                                        _playerRot = ps.Rotation;
+                                        _targetRot = ps.Rotation;
                                     }
                                     bool targetInShip = (ps.Flags & PlayerStateFlags.InShip) != 0;
                                     if (_mode == BotMode.Follow || _isAttachedToShip)
                                     {
+                                        GetSurfaceBasis(ps.Rotation, out var right, out var up, out var forward);
                                         _targetPos = targetInShip
-                                            ? new NetVec3(ps.Position.X + 0.6f, ps.Position.Y, ps.Position.Z - 0.6f)
-                                            : new NetVec3(ps.Position.X + 2.5f, ps.Position.Y, ps.Position.Z);
-                                        _targetRot = ps.Rotation;
-                                    }
-                                    else if (_mode == BotMode.Orbit)
-                                    {
-                                        _targetPos = ps.Position;
+                                            ? OffsetPos(ps.Position, right, 0.55f, up, 0f, forward, -0.75f)
+                                            : OffsetPos(ps.Position, right, 1.8f, up, 0.15f, forward, 0.6f);
                                     }
 
                                     if (targetInShip && !_isAttachedToShip)
@@ -141,6 +143,7 @@ namespace OWDirectMP.TestBot
                                     if (!_hasTargetPlayer)
                                     {
                                         _hasTargetPlayer = true;
+                                        _botPos = _targetPos;
                                         Console.WriteLine($"[TestBot] Locked onto player #{ps.PlayerId} at RefBody={ps.RefBodyId} ({ps.Position.X:F1}, {ps.Position.Y:F1}, {ps.Position.Z:F1})");
                                     }
                                 }
@@ -180,26 +183,27 @@ namespace OWDirectMP.TestBot
                 {
                     phase += dt;
 
+                    GetSurfaceBasis(_targetRot, out var right, out var up, out var forward);
+
                     NetVec3 desiredPos = _targetPos;
                     if (!_isAttachedToShip)
                     {
                         if (_mode == BotMode.Patrol)
                         {
-                            desiredPos = new NetVec3(
-                                _targetPos.X + (float)Math.Cos(phase * 0.8) * 6f,
-                                _targetPos.Y,
-                                _targetPos.Z + (float)Math.Sin(phase * 0.8) * 6f);
+                            float ox = (float)Math.Cos(phase * 0.8) * 3.5f;
+                            float oz = (float)Math.Sin(phase * 0.8) * 3.5f;
+                            desiredPos = OffsetPos(_playerPos, right, ox, up, 0.25f, forward, oz);
                         }
                         else if (_mode == BotMode.Orbit)
                         {
-                            desiredPos = new NetVec3(
-                                _targetPos.X + (float)Math.Cos(phase * 1.6) * 4f,
-                                _targetPos.Y + 1.2f + (float)Math.Sin(phase * 2.0) * 0.6f,
-                                _targetPos.Z + (float)Math.Sin(phase * 1.6) * 4f);
+                            float ox = (float)Math.Cos(phase * 1.6) * 3.8f;
+                            float oz = (float)Math.Sin(phase * 1.6) * 3.8f;
+                            float oy = 1.8f + (float)Math.Sin(phase * 2.0) * 0.4f;
+                            desiredPos = OffsetPos(_playerPos, right, ox, up, oy, forward, oz);
                         }
                     }
 
-                    // Smoothly move _botPos toward desiredPos
+                    // Decompose delta into surface normal & tangent components to prevent cutting under curved planets
                     float dx = desiredPos.X - _botPos.X;
                     float dy = desiredPos.Y - _botPos.Y;
                     float dz = desiredPos.Z - _botPos.Z;
@@ -213,16 +217,43 @@ namespace OWDirectMP.TestBot
                     }
                     else
                     {
-                        float speed = _mode == BotMode.Orbit ? 6.5f : 4.2f;
-                        float dist = (float)Math.Sqrt(distSq);
+                        var delta = new NetVec3(dx, dy, dz);
+                        float normalDelta = Dot(delta, up);
+
+                        // In ground-following modes, snap upward along surface normal immediately so curved ground is never clipped
+                        if (!_isAttachedToShip && (_mode == BotMode.Follow || _mode == BotMode.Patrol))
+                        {
+                            if (normalDelta > 0f)
+                            {
+                                _botPos = OffsetPos(_botPos, right, 0f, up, normalDelta, forward, 0f);
+                                normalDelta = 0f;
+                            }
+                            else if (normalDelta < 0f)
+                            {
+                                float stepN = normalDelta * Math.Min(1f, dt * 12f);
+                                _botPos = OffsetPos(_botPos, right, 0f, up, stepN, forward, 0f);
+                                normalDelta -= stepN;
+                            }
+                        }
+
+                        var tangentDelta = new NetVec3(
+                            delta.X - up.X * normalDelta,
+                            delta.Y - up.Y * normalDelta,
+                            delta.Z - up.Z * normalDelta);
+                        float tanDistSq = tangentDelta.X * tangentDelta.X + tangentDelta.Y * tangentDelta.Y + tangentDelta.Z * tangentDelta.Z;
+                        float moveDistSq = (_mode == BotMode.Orbit) ? distSq : tanDistSq;
+                        NetVec3 moveVec = (_mode == BotMode.Orbit) ? delta : tangentDelta;
+
+                        float speed = _mode == BotMode.Orbit ? 6.5f : 4.5f;
+                        float dist = (float)Math.Sqrt(moveDistSq);
                         if (dist > 0.15f)
                         {
                             float step = Math.Min(dist, speed * dt);
-                            vel = new NetVec3((dx / dist) * speed, (dy / dist) * speed, (dz / dist) * speed);
+                            vel = new NetVec3((moveVec.X / dist) * speed, (moveVec.Y / dist) * speed, (moveVec.Z / dist) * speed);
                             _botPos = new NetVec3(
-                                _botPos.X + (dx / dist) * step,
-                                _botPos.Y + (dy / dist) * step,
-                                _botPos.Z + (dz / dist) * step);
+                                _botPos.X + (moveVec.X / dist) * step,
+                                _botPos.Y + (moveVec.Y / dist) * step,
+                                _botPos.Z + (moveVec.Z / dist) * step);
                         }
                         else
                         {
@@ -230,14 +261,14 @@ namespace OWDirectMP.TestBot
                         }
                     }
 
-                    // Apply simple jump arc only when actively jumping
-                    if (_jumpVelY != 0f)
+                    // Apply simple jump arc along true surface up normal
+                    if (_jumpVelY != 0f || _jumpHeight > 0f)
                     {
-                        _botPos.Y += _jumpVelY * dt;
+                        _jumpHeight += _jumpVelY * dt;
                         _jumpVelY -= 9.8f * dt;
-                        if (_botPos.Y <= desiredPos.Y)
+                        if (_jumpHeight <= 0f)
                         {
-                            _botPos.Y = desiredPos.Y;
+                            _jumpHeight = 0f;
                             _jumpVelY = 0f;
                         }
                     }
@@ -248,11 +279,15 @@ namespace OWDirectMP.TestBot
                         flags |= PlayerStateFlags.JetpackOn;
                     if (_isAttachedToShip) flags |= PlayerStateFlags.InShip;
 
+                    NetVec3 sentPos = _jumpHeight > 0f
+                        ? OffsetPos(_botPos, right, 0f, up, _jumpHeight, forward, 0f)
+                        : _botPos;
+
                     byte[] pkt = PacketSerializer.SerializePlayerState(new PlayerStatePacket
                     {
                         PlayerId = _localId,
                         RefBodyId = _targetRefBodyId,
-                        Position = _botPos,
+                        Position = sentPos,
                         Rotation = _targetRot,
                         Velocity = vel,
                         Flags = flags
@@ -261,10 +296,10 @@ namespace OWDirectMP.TestBot
 
                     if (_probeLaunched)
                     {
-                        var probePos = new NetVec3(
-                            _botPos.X + (float)Math.Cos(phase * 2.2) * 3.5f,
-                            _botPos.Y + 4.0f,
-                            _botPos.Z + (float)Math.Sin(phase * 2.2) * 3.5f);
+                        var probePos = OffsetPos(_botPos,
+                            right, (float)Math.Cos(phase * 2.2) * 3.2f,
+                            up, 3.0f,
+                            forward, (float)Math.Sin(phase * 2.2) * 3.2f);
                         SendRaw(stream, PacketSerializer.SerializeProbeState(new ProbeStatePacket
                         {
                             PlayerId = _localId,
@@ -425,5 +460,45 @@ namespace OWDirectMP.TestBot
                 stream.Write(bytes, 0, bytes.Length);
             }
         }
+
+        private static void GetSurfaceBasis(NetQuat q, out NetVec3 right, out NetVec3 up, out NetVec3 forward)
+        {
+            right = RotateVector(q, 1f, 0f, 0f);
+            up = RotateVector(q, 0f, 1f, 0f);
+            forward = RotateVector(q, 0f, 0f, 1f);
+        }
+
+        private static NetVec3 RotateVector(NetQuat q, float vx, float vy, float vz)
+        {
+            float lenSq = q.X * q.X + q.Y * q.Y + q.Z * q.Z + q.W * q.W;
+            if (lenSq < 1e-6f)
+                return new NetVec3(vx, vy, vz);
+
+            float invLen = 1f / (float)Math.Sqrt(lenSq);
+            float qx = q.X * invLen, qy = q.Y * invLen, qz = q.Z * invLen, qw = q.W * invLen;
+
+            float tx = 2f * (qy * vz - qz * vy);
+            float ty = 2f * (qz * vx - qx * vz);
+            float tz = 2f * (qx * vy - qy * vx);
+
+            float cx = qy * tz - qz * ty;
+            float cy = qz * tx - qx * tz;
+            float cz = qx * ty - qy * tx;
+
+            return new NetVec3(
+                vx + qw * tx + cx,
+                vy + qw * ty + cy,
+                vz + qw * tz + cz);
+        }
+
+        private static NetVec3 OffsetPos(NetVec3 origin, NetVec3 right, float r, NetVec3 up, float u, NetVec3 forward, float f)
+        {
+            return new NetVec3(
+                origin.X + right.X * r + up.X * u + forward.X * f,
+                origin.Y + right.Y * r + up.Y * u + forward.Y * f,
+                origin.Z + right.Z * r + up.Z * u + forward.Z * f);
+        }
+
+        private static float Dot(NetVec3 a, NetVec3 b) => a.X * b.X + a.Y * b.Y + a.Z * b.Z;
     }
 }

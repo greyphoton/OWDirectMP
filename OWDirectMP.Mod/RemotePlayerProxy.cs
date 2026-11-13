@@ -9,6 +9,7 @@ namespace OWDirectMP.Mod
 {
     public sealed class RemotePlayerProxy
     {
+        private static readonly RaycastHit[] GroundHits = new RaycastHit[12];
         private static readonly Color[] Palette =
         {
             new Color(0.95f, 0.45f, 0.15f), // Hearthian orange
@@ -419,12 +420,14 @@ namespace OWDirectMP.Mod
 
                 if (AstroSyncHelper.TryToWorld(_playerRefBodyId, _playerCurrPos, _playerCurrRot, out Vector3 worldPos, out Quaternion worldRot))
                 {
+                    bool jetpackOn = (_playerFlags & PlayerStateFlags.JetpackOn) != 0;
+                    worldPos = AdjustForGroundSurface(worldPos, worldRot, jetpackOn, inShip);
+
                     if (!_playerRoot.activeSelf)
                         _playerRoot.SetActive(true);
 
                     _playerRoot.transform.SetPositionAndRotation(worldPos, worldRot);
 
-                    bool jetpackOn = (_playerFlags & PlayerStateFlags.JetpackOn) != 0;
                     for (int i = 0; i < _playerThrusterRenderers.Count; i++)
                     {
                         if (_playerThrusterRenderers[i] != null && _playerThrusterRenderers[i].enabled != jetpackOn)
@@ -537,6 +540,72 @@ namespace OWDirectMP.Mod
             _playerAnimator.SetBool("InZeroG", !grounded && !jetpackOn);
             _playerAnimator.SetBool("UsingJetpack", jetpackOn);
             _playerAnimator.SetFloat("FreefallSpeed", grounded ? 0f : _smoothedAnimLocalVel.y);
+        }
+
+        private Vector3 AdjustForGroundSurface(Vector3 worldPos, Quaternion worldRot, bool jetpackOn, bool inShip)
+        {
+            if (IsPassengerOnShip)
+                return worldPos;
+
+            Vector3 up = (worldRot * Vector3.up).normalized;
+            if (up.sqrMagnitude < 0.1f)
+                up = Vector3.up;
+
+            const float probeStartHeight = 2.8f;
+            float maxRayDist = jetpackOn ? 3.85f : 5.6f;
+            Vector3 rayOrigin = worldPos + up * probeStartHeight;
+
+            int mask;
+            try
+            {
+                mask = OWLayerMask.groundMask | OWLayerMask.physicalMask;
+            }
+            catch
+            {
+                mask = 0;
+            }
+            if (mask == 0)
+                mask = LayerMask.GetMask("Default", "Terrain", "Primitive");
+
+            int hitCount = Physics.RaycastNonAlloc(rayOrigin, -up, GroundHits, maxRayDist, mask, QueryTriggerInteraction.Ignore);
+            if (hitCount <= 0)
+                return worldPos;
+
+            Collider? localCol = Locator.GetPlayerCollider();
+            Rigidbody? localRb = Locator.GetPlayerBody()?.GetRigidbody();
+
+            bool found = false;
+            RaycastHit bestHit = default;
+            float bestDist = float.MaxValue;
+
+            for (int i = 0; i < hitCount; i++)
+            {
+                RaycastHit hit = GroundHits[i];
+                if (hit.collider == null || hit.collider.isTrigger)
+                    continue;
+                if (hit.collider == localCol || (localRb != null && hit.rigidbody == localRb))
+                    continue;
+                if (Vector3.Dot(hit.normal, up) <= 0.25f)
+                    continue;
+                if (hit.distance < bestDist)
+                {
+                    bestDist = hit.distance;
+                    bestHit = hit;
+                    found = true;
+                }
+            }
+
+            if (!found)
+                return worldPos;
+
+            // Player visual feet sit 1.0m below worldPos along -up (clonedRoot localPosition.y = -1f).
+            const float nominalFeetDist = probeStartHeight + 1.0f;
+            if (bestHit.distance < nominalFeetDist || (!jetpackOn && !inShip && bestHit.distance <= nominalFeetDist + 1.6f))
+            {
+                return bestHit.point + up * 1.0f;
+            }
+
+            return worldPos;
         }
 
         public void Destroy()
