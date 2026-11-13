@@ -330,6 +330,14 @@ namespace OWDirectMP.Mod
                 }
 
                 SharedWorldManager.SetWarpInvincible(2.5f);
+                if (refAstro != null && (refAstro.GetAstroObjectName() == AstroObject.Name.RingWorld || refAstro.GetAstroObjectName() == AstroObject.Name.DreamWorld))
+                {
+                    foreach (var sector in refAstro.GetComponentsInChildren<Sector>(true))
+                    {
+                        if (sector != null && !sector.enabled)
+                            sector.enabled = true;
+                    }
+                }
                 localBody.WarpToPositionRotation(destPos, targetRot);
                 localBody.SetVelocity(matchVel);
                 Physics.SyncTransforms();
@@ -480,6 +488,9 @@ namespace OWDirectMP.Mod
 
         private void Update()
         {
+            if (!Application.runInBackground)
+                Application.runInBackground = true;
+
             if (!_inPlayableScene)
                 return;
 
