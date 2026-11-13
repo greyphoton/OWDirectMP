@@ -103,6 +103,7 @@ namespace OWDirectMP.Mod
         public bool IsAtFlightConsole => (_playerFlags & PlayerStateFlags.AtFlightConsole) != 0;
         public bool IsDead => (_playerFlags & PlayerStateFlags.IsDead) != 0;
         public bool FlashlightOn => (_playerFlags & PlayerStateFlags.FlashlightOn) != 0 && !IsInShip && !IsDead && _playerRoot != null && _playerRoot.activeSelf;
+        public bool LanternFocused => (_playerFlags & PlayerStateFlags.LanternFocused) != 0 && !IsInShip && !IsDead && _playerRoot != null && _playerRoot.activeSelf;
         public Vector3 FlashlightPosition => _flashlight != null ? _flashlight.transform.position : (_playerRoot != null ? _playerRoot.transform.position : Vector3.zero);
         public Vector3 FlashlightForward => _flashlight != null ? _flashlight.transform.forward : (_playerRoot != null ? _playerRoot.transform.forward : Vector3.forward);
         public GameObject ShipRoot => _shipRoot;
@@ -644,7 +645,22 @@ namespace OWDirectMP.Mod
                         _fallbackJetpackFlame.SetActive(jetpackOn);
 
                     bool flashOn = (_playerFlags & PlayerStateFlags.FlashlightOn) != 0;
-                    _flashlight.enabled = flashOn;
+                    bool lanternOn = (_playerFlags & PlayerStateFlags.LanternFocused) != 0;
+                    _flashlight.enabled = flashOn || lanternOn;
+                    if (flashOn)
+                    {
+                        _flashlight.color = new Color(1f, 0.96f, 0.88f, 1f);
+                        _flashlight.range = 30f;
+                        _flashlight.spotAngle = 55f;
+                        _flashlight.intensity = 2.0f;
+                    }
+                    else if (lanternOn)
+                    {
+                        _flashlight.color = new Color(0.55f, 1.0f, 0.72f, 1f);
+                        _flashlight.range = 40f;
+                        _flashlight.spotAngle = 45f;
+                        _flashlight.intensity = 2.4f;
+                    }
                     if (_flashlightBulb != null && _flashlightBulb.activeSelf != flashOn)
                         _flashlightBulb.SetActive(flashOn);
 

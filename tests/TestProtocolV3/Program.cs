@@ -199,6 +199,52 @@ class Program
                 throw new Exception("SlideProjector sync payload mismatch");
             Console.WriteLine("[PASS] Alice received SlideProjector sync successfully");
 
+            // Test LinearElevator, NomaiElevator, DreamTorch, OldDreamCandle, HauntedCandle, NomaiGateway, Sarcophagus & LanternFocused flag
+            var newWorldKinds = new[]
+            {
+                (WorldObjectKind.LinearElevator, "/TimberHearth/LaunchElevator", 1),
+                (WorldObjectKind.NomaiElevator, "/BrittleHollow/HangingCityElevator", 1),
+                (WorldObjectKind.DreamTorch, "/DreamWorld/DreamTorch_0", 1),
+                (WorldObjectKind.OldDreamCandle, "/DreamWorld/OldCandle_0", 0),
+                (WorldObjectKind.HauntedCandle, "/DreamWorld/HauntedCandle_0", 0),
+                (WorldObjectKind.NomaiGateway, "/EmberTwin/Gateway_0", 1),
+                (WorldObjectKind.Sarcophagus, "/DreamWorld/PrisonSarcophagus", 2),
+            };
+            foreach (var (kind, path, stateVal) in newWorldKinds)
+            {
+                byte[] pktBytes = PacketSerializer.SerializeWorldObjectState(new WorldObjectStatePacket
+                {
+                    Kind = kind,
+                    ObjectPath = path,
+                    StateValue = stateVal,
+                    Immediate = false
+                });
+                await stream1.WriteAsync(pktBytes, 0, pktBytes.Length);
+                var frameBob = await PacketSerializer.ReadFrameAsync(stream2, CancellationToken.None);
+                if (!frameBob.HasValue || frameBob.Value.Type != PacketType.WorldObjectState)
+                    throw new Exception($"Expected WorldObjectState ({kind}) on Bob, got {frameBob?.Type}");
+                var recvObj = PacketSerializer.DeserializeWorldObjectState(frameBob.Value.Payload);
+                if (recvObj.Kind != kind || recvObj.ObjectPath != path || recvObj.StateValue != stateVal)
+                    throw new Exception($"{kind} sync payload mismatch");
+            }
+            Console.WriteLine("[PASS] Bob received LinearElevator, NomaiElevator, DreamTorch, OldDreamCandle, HauntedCandle, NomaiGateway, Sarcophagus syncs");
+
+            // Test PlayerStateFlags.LanternFocused serialization round-trip via server
+            byte[] aliceStateBytes = PacketSerializer.SerializePlayerState(new PlayerStatePacket
+            {
+                PlayerId = 1,
+                RefBodyId = 2,
+                Flags = PlayerStateFlags.WearingSuit | PlayerStateFlags.LanternFocused
+            });
+            await stream1.WriteAsync(aliceStateBytes, 0, aliceStateBytes.Length);
+            var frameBobState = await PacketSerializer.ReadFrameAsync(stream2, CancellationToken.None);
+            if (!frameBobState.HasValue || frameBobState.Value.Type != PacketType.PlayerState)
+                throw new Exception($"Expected PlayerState on Bob, got {frameBobState?.Type}");
+            var recvAliceState = PacketSerializer.DeserializePlayerState(frameBobState.Value.Payload);
+            if ((recvAliceState.Flags & PlayerStateFlags.LanternFocused) == 0 || (recvAliceState.Flags & PlayerStateFlags.WearingSuit) == 0)
+                throw new Exception("PlayerStateFlags.LanternFocused lost in transit");
+            Console.WriteLine("[PASS] PlayerStateFlags.LanternFocused round-tripped through server");
+
             // Test Late Joiner (Client 3 - Charlie):
             // Charlie connects and must receive the active scroll socket, raft state, AND active passenger state!
             using var client3 = new TcpClient();
@@ -237,9 +283,12 @@ class Program
                 throw new Exception("Charlie did not receive saved WorldObject states in WorldStateSnapshot");
             bool hasDoor = snapCharlie.ObjectStates.Exists(o => o.Kind == WorldObjectKind.NomaiMultiPartDoor && o.ObjectPath == "/Sector/AirlockDoor_0" && o.StateValue == 1);
             bool hasSlide = snapCharlie.ObjectStates.Exists(o => o.Kind == WorldObjectKind.SlideProjector && o.ObjectPath == "/Sector/SlideProjector_Library" && o.StateValue == 1);
-            if (!hasDoor || !hasSlide)
-                throw new Exception($"Missing world object state in Charlie snapshot: hasDoor={hasDoor}, hasSlide={hasSlide}");
-            Console.WriteLine($"[PASS] Charlie snapshot verified: {snapCharlie.ObjectStates.Count} ObjectState(s) including NomaiDoor and SlideProjector");
+            bool hasLinearElev = snapCharlie.ObjectStates.Exists(o => o.Kind == WorldObjectKind.LinearElevator && o.ObjectPath == "/TimberHearth/LaunchElevator" && o.StateValue == 1);
+            bool hasNomaiElev = snapCharlie.ObjectStates.Exists(o => o.Kind == WorldObjectKind.NomaiElevator && o.ObjectPath == "/BrittleHollow/HangingCityElevator" && o.StateValue == 1);
+            bool hasSarco = snapCharlie.ObjectStates.Exists(o => o.Kind == WorldObjectKind.Sarcophagus && o.ObjectPath == "/DreamWorld/PrisonSarcophagus" && o.StateValue == 2);
+            if (!hasDoor || !hasSlide || !hasLinearElev || !hasNomaiElev || !hasSarco)
+                throw new Exception($"Missing world object state in Charlie snapshot: hasDoor={hasDoor}, hasSlide={hasSlide}, hasLinearElev={hasLinearElev}, hasNomaiElev={hasNomaiElev}, hasSarco={hasSarco}");
+            Console.WriteLine($"[PASS] Charlie snapshot verified: {snapCharlie.ObjectStates.Count} ObjectState(s) including NomaiDoor, SlideProjector, LinearElevator, NomaiElevator, Sarcophagus");
 
             // Charlie receives active passenger state
             var frameCharliePax = await PacketSerializer.ReadFrameAsync(stream3, CancellationToken.None);

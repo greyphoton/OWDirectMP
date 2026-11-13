@@ -652,9 +652,10 @@ namespace OWDirectMP.Mod
                 }
 
                 // Reset internal ship state flags so HighSpeedImpactSensor doesn't kill player post-warp
+                SharedWorldManager.UnbuckleFromSharedShip();
                 typeof(PlayerState).GetField("_insideShip", BindingFlags.NonPublic | BindingFlags.Static)?.SetValue(null, false);
                 typeof(PlayerState).GetField("_atFlightConsole", BindingFlags.NonPublic | BindingFlags.Static)?.SetValue(null, false);
-                typeof(PlayerState).GetField("_attached", BindingFlags.NonPublic | BindingFlags.Static)?.SetValue(null, false);
+                typeof(PlayerState).GetField("_isAttached", BindingFlags.NonPublic | BindingFlags.Static)?.SetValue(null, false);
             }
             catch { }
         }
@@ -1194,6 +1195,20 @@ namespace OWDirectMP.Mod
                     if (localInShip) flags |= PlayerStateFlags.InShip;
                     if (PlayerState.AtFlightConsole()) flags |= PlayerStateFlags.AtFlightConsole;
                     if (PlayerState.IsWearingSuit()) flags |= PlayerStateFlags.WearingSuit;
+
+                    DreamLanternItem? heldLantern = Locator.GetToolModeSwapper()?.GetItemCarryTool()?.GetHeldItem() as DreamLanternItem;
+                    if (heldLantern == null && PlayerState.InDreamWorld())
+                    {
+                        var dreamLantern = Locator.GetDreamWorldController()?.GetPlayerLantern();
+                        if (dreamLantern != null && dreamLantern.GetLanternController() != null && dreamLantern.GetLanternController().IsHeldByPlayer())
+                            heldLantern = dreamLantern;
+                    }
+                    if (heldLantern != null)
+                    {
+                        var lanternCtrl = heldLantern.GetLanternController();
+                        if (lanternCtrl != null && lanternCtrl.IsLit() && !lanternCtrl.IsConcealed() && lanternCtrl.IsFocused(0.35f))
+                            flags |= PlayerStateFlags.LanternFocused;
+                    }
 
                     if (localInShip && shipBody != null)
                     {

@@ -45,7 +45,8 @@ namespace OWDirectMP.Shared
         InShip = 1 << 3,
         AtFlightConsole = 1 << 4,
         WearingSuit = 1 << 5,
-        OnRaft = 1 << 6
+        OnRaft = 1 << 6,
+        LanternFocused = 1 << 7
     }
 
     public enum WorldObjectKind : byte
@@ -67,7 +68,14 @@ namespace OWDirectMP.Shared
         WineCellarSwitch = 15,
         TorchProjector = 16,
         NomaiMultiPartDoor = 17,
-        SlideProjector = 18
+        SlideProjector = 18,
+        LinearElevator = 19,
+        NomaiElevator = 20,
+        DreamTorch = 21,
+        OldDreamCandle = 22,
+        HauntedCandle = 23,
+        NomaiGateway = 24,
+        Sarcophagus = 25
     }
 
     public enum PlayerActionType : byte
