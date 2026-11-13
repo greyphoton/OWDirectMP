@@ -68,6 +68,12 @@ namespace OWDirectMP.Mod
         private Vector3 _playerTargetVel;
         private PlayerStateFlags _playerFlags;
         private Vector3 _smoothedAnimLocalVel;
+        private float _lastPlayerStateTime;
+        private RaftController? _mountedRaft;
+        private Vector3 _mountedRaftLocalPos;
+        private Vector3 _mountedRaftTargetLocalPos;
+        private Quaternion _mountedRaftLocalRot = Quaternion.identity;
+        private Quaternion _mountedRaftTargetLocalRot = Quaternion.identity;
 
         // Ship interpolation state (in RefBodyId local space)
         private bool _hasShipState;
@@ -319,6 +325,63 @@ namespace OWDirectMP.Mod
             _playerTargetRot = rot;
             _playerTargetVel = new Vector3(pkt.Velocity.X, pkt.Velocity.Y, pkt.Velocity.Z);
             _playerFlags = pkt.Flags;
+            _lastPlayerStateTime = Time.unscaledTime;
+            UpdateMountedRaftState();
+        }
+
+        private void UpdateMountedRaftState()
+        {
+            if (IsInShip || IsDead || IsPassengerOnShip)
+            {
+                _mountedRaft = null;
+                return;
+            }
+
+            if (!AstroSyncHelper.TryToWorld(_playerRefBodyId, _playerTargetPos, _playerTargetRot, out Vector3 worldPos, out Quaternion worldRot))
+            {
+                _mountedRaft = null;
+                return;
+            }
+
+            RaftController? matched = null;
+            Vector3 matchedLocalPos = Vector3.zero;
+            Quaternion matchedLocalRot = Quaternion.identity;
+            float bestDistSq = float.MaxValue;
+
+            foreach (var raft in SharedWorldManager.GetActiveRafts())
+            {
+                if (raft == null || !raft.gameObject.activeInHierarchy)
+                    continue;
+
+                Vector3 lp = raft.transform.InverseTransformPoint(worldPos);
+                if (Mathf.Abs(lp.x) < 3.6f && Mathf.Abs(lp.z) < 3.6f && lp.y > -1.2f && lp.y < 3.8f)
+                {
+                    float dSq = lp.x * lp.x + lp.z * lp.z;
+                    if (dSq < bestDistSq)
+                    {
+                        bestDistSq = dSq;
+                        matched = raft;
+                        matchedLocalPos = lp;
+                        matchedLocalRot = Quaternion.Inverse(raft.transform.rotation) * worldRot;
+                    }
+                }
+            }
+
+            if (matched != null)
+            {
+                if (_mountedRaft != matched)
+                {
+                    _mountedRaft = matched;
+                    _mountedRaftLocalPos = matchedLocalPos;
+                    _mountedRaftLocalRot = matchedLocalRot;
+                }
+                _mountedRaftTargetLocalPos = matchedLocalPos;
+                _mountedRaftTargetLocalRot = matchedLocalRot;
+            }
+            else
+            {
+                _mountedRaft = null;
+            }
         }
 
         public void ApplyShipState(ShipStatePacket pkt)
@@ -423,10 +486,40 @@ namespace OWDirectMP.Mod
 
             if (showAvatar)
             {
-                _playerCurrPos = Vector3.Lerp(_playerCurrPos, _playerTargetPos, t);
-                _playerCurrRot = Quaternion.Slerp(_playerCurrRot, _playerTargetRot, t);
+                Vector3 worldPos;
+                Quaternion worldRot;
+                bool hasWorldPose;
 
-                if (AstroSyncHelper.TryToWorld(_playerRefBodyId, _playerCurrPos, _playerCurrRot, out Vector3 worldPos, out Quaternion worldRot))
+                if (_mountedRaft != null && _mountedRaft.gameObject.activeInHierarchy)
+                {
+                    float raftLerpT = Mathf.Clamp01(dt * 24f);
+                    _mountedRaftLocalPos = Vector3.Lerp(_mountedRaftLocalPos, _mountedRaftTargetLocalPos, raftLerpT);
+                    _mountedRaftLocalRot = Quaternion.Slerp(_mountedRaftLocalRot, _mountedRaftTargetLocalRot, raftLerpT);
+
+                    worldPos = _mountedRaft.transform.TransformPoint(_mountedRaftLocalPos);
+                    worldRot = _mountedRaft.transform.rotation * _mountedRaftLocalRot;
+
+                    AstroObject? curRef = AstroSyncHelper.ResolveReference(_playerRefBodyId);
+                    if (curRef != null)
+                    {
+                        _playerCurrPos = curRef.transform.InverseTransformPoint(worldPos);
+                        _playerCurrRot = Quaternion.Inverse(curRef.transform.rotation) * worldRot;
+                    }
+                    hasWorldPose = true;
+                }
+                else
+                {
+                    float age = Mathf.Clamp(Time.unscaledTime - _lastPlayerStateTime, 0f, 0.12f);
+                    Vector3 extrapolatedTargetPos = _playerTargetPos + _playerTargetVel * age;
+                    float lerpSpeed = _playerTargetVel.sqrMagnitude > 9f ? 28f : 18f;
+                    float posT = Mathf.Clamp01(dt * lerpSpeed);
+                    _playerCurrPos = Vector3.Lerp(_playerCurrPos, extrapolatedTargetPos, posT);
+                    _playerCurrRot = Quaternion.Slerp(_playerCurrRot, _playerTargetRot, posT);
+
+                    hasWorldPose = AstroSyncHelper.TryToWorld(_playerRefBodyId, _playerCurrPos, _playerCurrRot, out worldPos, out worldRot);
+                }
+
+                if (hasWorldPose)
                 {
                     bool jetpackOn = (_playerFlags & PlayerStateFlags.JetpackOn) != 0;
                     worldPos = AdjustForGroundSurface(worldPos, worldRot, jetpackOn, inShip);

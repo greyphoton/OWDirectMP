@@ -16,6 +16,7 @@ namespace OWDirectMP.TestBot
         private static uint _targetPlayerId;
         private static int _targetRefBodyId = 2; // Timber Hearth default
         private static NetVec3 _playerPos = new NetVec3(0f, 190f, 0f);
+        private static NetVec3 _playerVel = new NetVec3(0f, 0f, 0f);
         private static NetQuat _playerRot = NetQuat.Identity;
         private static NetVec3 _targetPos = new NetVec3(0f, 190f, 0f);
         private static NetVec3 _botPos = new NetVec3(0f, 190f, 0f);
@@ -104,6 +105,7 @@ namespace OWDirectMP.TestBot
                                     {
                                         _targetRefBodyId = ps.RefBodyId;
                                         _playerPos = ps.Position;
+                                        _playerVel = ps.Velocity;
                                         _playerRot = ps.Rotation;
                                         _targetRot = ps.Rotation;
                                     }
@@ -111,9 +113,13 @@ namespace OWDirectMP.TestBot
                                     if (_mode == BotMode.Follow || _isAttachedToShip)
                                     {
                                         GetSurfaceBasis(ps.Rotation, out var right, out var up, out var forward);
+                                        float playerSpeedSq = ps.Velocity.X * ps.Velocity.X + ps.Velocity.Y * ps.Velocity.Y + ps.Velocity.Z * ps.Velocity.Z;
+                                        bool onFastMover = playerSpeedSq > 6.25f;
                                         _targetPos = targetInShip
                                             ? OffsetPos(ps.Position, right, 0.55f, up, 0f, forward, -0.75f)
-                                            : OffsetPos(ps.Position, right, 1.8f, up, 0.15f, forward, 0.6f);
+                                            : onFastMover
+                                                ? OffsetPos(ps.Position, right, 0.7f, up, 0.05f, forward, -0.45f)
+                                                : OffsetPos(ps.Position, right, 1.25f, up, 0.10f, forward, 0.35f);
                                     }
 
                                     if (targetInShip && !_isAttachedToShip)
@@ -183,6 +189,25 @@ namespace OWDirectMP.TestBot
                 {
                     phase += dt;
 
+                    if (_mode != BotMode.Stay && !_isAttachedToShip)
+                    {
+                        _playerPos = new NetVec3(
+                            _playerPos.X + _playerVel.X * dt,
+                            _playerPos.Y + _playerVel.Y * dt,
+                            _playerPos.Z + _playerVel.Z * dt);
+                        if (_mode == BotMode.Follow)
+                        {
+                            _targetPos = new NetVec3(
+                                _targetPos.X + _playerVel.X * dt,
+                                _targetPos.Y + _playerVel.Y * dt,
+                                _targetPos.Z + _playerVel.Z * dt);
+                        }
+                        _botPos = new NetVec3(
+                            _botPos.X + _playerVel.X * dt,
+                            _botPos.Y + _playerVel.Y * dt,
+                            _botPos.Z + _playerVel.Z * dt);
+                    }
+
                     GetSurfaceBasis(_targetRot, out var right, out var up, out var forward);
 
                     NetVec3 desiredPos = _targetPos;
@@ -244,8 +269,10 @@ namespace OWDirectMP.TestBot
                         float moveDistSq = (_mode == BotMode.Orbit) ? distSq : tanDistSq;
                         NetVec3 moveVec = (_mode == BotMode.Orbit) ? delta : tangentDelta;
 
-                        float speed = _mode == BotMode.Orbit ? 6.5f : 4.5f;
                         float dist = (float)Math.Sqrt(moveDistSq);
+                        float speed = _mode == BotMode.Orbit
+                            ? 6.5f
+                            : (dist > 2.0f ? Math.Max(8f, dist * 5f) : 4.8f);
                         if (dist > 0.15f)
                         {
                             float step = Math.Min(dist, speed * dt);
@@ -259,6 +286,11 @@ namespace OWDirectMP.TestBot
                         {
                             vel = new NetVec3(0f, 0f, 0f);
                         }
+                    }
+
+                    if (_mode != BotMode.Stay)
+                    {
+                        vel = new NetVec3(vel.X + _playerVel.X, vel.Y + _playerVel.Y, vel.Z + _playerVel.Z);
                     }
 
                     // Apply simple jump arc along true surface up normal
