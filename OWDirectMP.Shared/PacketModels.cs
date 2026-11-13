@@ -75,7 +75,9 @@ namespace OWDirectMP.Shared
         OldDreamCandle = 22,
         HauntedCandle = 23,
         NomaiGateway = 24,
-        Sarcophagus = 25
+        Sarcophagus = 25,
+        EclipseCode = 26,
+        RotaryDial = 27
     }
 
     public enum PlayerActionType : byte

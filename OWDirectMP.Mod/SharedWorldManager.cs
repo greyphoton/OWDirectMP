@@ -50,6 +50,8 @@ namespace OWDirectMP.Mod
         private static readonly Dictionary<string, HauntedCandle> _hauntedCandles = new Dictionary<string, HauntedCandle>(StringComparer.Ordinal);
         private static readonly Dictionary<string, NomaiGateway> _nomaiGateways = new Dictionary<string, NomaiGateway>(StringComparer.Ordinal);
         private static readonly Dictionary<string, SarcophagusController> _sarcophagi = new Dictionary<string, SarcophagusController>(StringComparer.Ordinal);
+        private static readonly Dictionary<string, EclipseCodeController3> _eclipseCodes = new Dictionary<string, EclipseCodeController3>(StringComparer.Ordinal);
+        private static readonly Dictionary<string, RotaryDial> _rotaryDials = new Dictionary<string, RotaryDial>(StringComparer.Ordinal);
 
         // Persistent loop state (re-applied if local player dies & respawns mid-session)
         private static readonly Dictionary<string, WorldObjectStatePacket> _knownWorldStates = new Dictionary<string, WorldObjectStatePacket>(StringComparer.Ordinal);
@@ -63,6 +65,9 @@ namespace OWDirectMP.Mod
         private static readonly FieldInfo? GhostAirlockInterfaceField = AccessTools.Field(typeof(GhostAirlock), "_interface");
         private static readonly FieldInfo? GhostAirlockInnerDoorField = AccessTools.Field(typeof(GhostAirlock), "_innerDoor");
         private static readonly FieldInfo? GhostAirlockOuterDoorField = AccessTools.Field(typeof(GhostAirlock), "_outerDoor");
+        private static readonly FieldInfo? GhostAirlockAtmosphereVolField = AccessTools.Field(typeof(GhostAirlock), "_atmosphereVolume");
+        private static readonly FieldInfo? GhostAirlockPressurizedField = AccessTools.Field(typeof(GhostAirlock), "_pressurized");
+        private static readonly FieldInfo? GhostAirlockBothDoorsClosedField = AccessTools.Field(typeof(GhostAirlock), "_bothDoorsClosed");
 
         private static readonly MethodInfo? PictureFrameToggle = AccessTools.Method(typeof(PictureFrameDoorInterface), "ToggleOpenState");
         private static readonly MethodInfo? PictureFrameUpdatePrompt = AccessTools.Method(typeof(PictureFrameDoorInterface), "UpdatePrompt");
@@ -96,7 +101,13 @@ namespace OWDirectMP.Mod
         private static readonly FieldInfo? CageElevDestIdxField = AccessTools.Field(typeof(CageElevator), "_currentDestinationIdx");
         private static readonly FieldInfo? CageElevDestinationsField = AccessTools.Field(typeof(CageElevator), "_destinations");
         private static readonly FieldInfo? CageElevGhostInterfaceField = AccessTools.Field(typeof(CageElevator), "_ghostInterface");
+        private static readonly FieldInfo? CageElevOneShotAudioField = AccessTools.Field(typeof(CageElevator), "_oneShotAudio");
+        private static readonly FieldInfo? CageElevHasWarpField = AccessTools.Field(typeof(CageElevator), "_hasWarp");
+        private static readonly FieldInfo? CageElevWillPassWarpField = AccessTools.Field(typeof(CageElevator), "_willPassWarp");
+        private static readonly FieldInfo? CageElevHasPassedWarpField = AccessTools.Field(typeof(CageElevator), "_hasPassedWarp");
+        private static readonly PropertyInfo? CageElevTeleportChainsProp = AccessTools.Property(typeof(CageElevator), "teleportChainsActive");
         private static readonly FieldInfo? ElevatorGearGoingDownField = AccessTools.Field(typeof(ElevatorGearInterface), "_goingDown");
+        private static readonly MethodInfo? EclipseElevSetStartPosMethod = AccessTools.Method(typeof(EclipseElevatorController), "SetStartingPosition", new[] { typeof(bool) });
         private static readonly MethodInfo? CageElevSetReachedMethod = AccessTools.Method(typeof(CageElevator), "SetReached", new[] { typeof(bool), typeof(bool), typeof(bool) });
         private static readonly MethodInfo? CageElevGoToFloorMethod = AccessTools.Method(typeof(CageElevator), "GoToFloor", new[] { typeof(int) });
         private static readonly MethodInfo? CageElevUpdateChainsMethod = AccessTools.Method(typeof(CageElevator), "UpdateChainVisuals");
@@ -117,17 +128,26 @@ namespace OWDirectMP.Mod
         private static readonly FieldInfo? NomaiElevSpeedField = AccessTools.Field(typeof(NomaiElevator), "_speed");
         private static readonly FieldInfo? NomaiElevGoingUpField = AccessTools.Field(typeof(NomaiElevator), "_goingUp");
         private static readonly FieldInfo? NomaiElevGoingDownField = AccessTools.Field(typeof(NomaiElevator), "_goingDown");
+        private static readonly FieldInfo? NomaiElevAudioField = AccessTools.Field(typeof(NomaiElevator), "_audioSource");
         private static readonly MethodInfo? NomaiElevUpMethod = AccessTools.Method(typeof(NomaiElevator), "OnUpSwitchTriggered", new[] { typeof(NomaiInterfaceSlot) });
         private static readonly MethodInfo? NomaiElevDownMethod = AccessTools.Method(typeof(NomaiElevator), "OnDownSwitchTriggered", new[] { typeof(NomaiInterfaceSlot) });
 
         private static readonly MethodInfo? PrisonElevCallToFloor = AccessTools.Method(typeof(PrisonCellElevator), "CallElevatorToFloor", new[] { typeof(int) });
         private static readonly FieldInfo? PrisonElevTargetFloorField = AccessTools.Field(typeof(PrisonCellElevator), "_targetFloorIndex");
         private static readonly FieldInfo? PrisonElevFloorsField = AccessTools.Field(typeof(PrisonCellElevator), "_floors");
+        private static readonly FieldInfo? PrisonElevLoopAudioField = AccessTools.Field(typeof(PrisonCellElevator), "_loopingAudio");
         private static readonly MethodInfo? PrisonElevSuspendAtTargetMethod = AccessTools.Method(typeof(PrisonCellElevator), "SuspendAtTargetFloor", new[] { typeof(bool) });
         private static readonly MethodInfo? PrisonElevTryOpenDoorMethod = AccessTools.Method(typeof(PrisonCellElevator), "TryOpenDoor");
 
         private static readonly FieldInfo? NomaiOrbOccupiedSlotField = AccessTools.Field(typeof(NomaiInterfaceOrb), "_occupiedSlot");
         private static readonly FieldInfo? NomaiOrbDraggingField = AccessTools.Field(typeof(NomaiInterfaceOrb), "_isBeingDragged");
+        private static readonly FieldInfo? NomaiOrbSlotsField = AccessTools.Field(typeof(NomaiInterfaceOrb), "_slots");
+        private static readonly FieldInfo? NomaiOrbBodyField = AccessTools.Field(typeof(NomaiInterfaceOrb), "_orbBody");
+        private static readonly FieldInfo? NomaiOrbFreezeZField = AccessTools.Field(typeof(NomaiInterfaceOrb), "_freezeLocalZAxis");
+        private static readonly FieldInfo? NomaiOrbOrigZField = AccessTools.Field(typeof(NomaiInterfaceOrb), "_origLocalZPos");
+        private static readonly FieldInfo? NomaiOrbParentBodyField = AccessTools.Field(typeof(NomaiInterfaceOrb), "_parentBody");
+        private static readonly FieldInfo? NomaiSlotRadiusField = AccessTools.Field(typeof(NomaiInterfaceSlot), "_radius");
+        private static readonly FieldInfo? NomaiSlotExitRadiusField = AccessTools.Field(typeof(NomaiInterfaceSlot), "_exitRadius");
         private static readonly MethodInfo? NomaiOrbCheckCollisionMethod = AccessTools.Method(typeof(NomaiInterfaceOrb), "CheckSlotCollision", new[] { typeof(bool) });
 
         private static readonly FieldInfo? OldCandleLitField = AccessTools.Field(typeof(OldDreamCandle), "_lit");
@@ -139,7 +159,14 @@ namespace OWDirectMP.Mod
         private static readonly MethodInfo? OldCandleParticlesStopMethod = OldCandleParticlesField?.FieldType.GetMethod("Stop", Type.EmptyTypes);
         private static readonly FieldInfo? OldCandleLensFlareField = AccessTools.Field(typeof(OldDreamCandle), "_lensFlare");
         private static readonly FieldInfo? OldCandleInteractField = AccessTools.Field(typeof(OldDreamCandle), "_interactReceiver");
+        private static readonly FieldInfo? OldCandleAudioVolField = AccessTools.Field(typeof(OldDreamCandle), "_audioVolume");
+        private static readonly FieldInfo? OldCandleLitEventField = AccessTools.Field(typeof(OldDreamCandle), "OnOldDreamCandleLit");
         private static readonly MethodInfo? OldCandleUpdatePromptMethod = AccessTools.Method(typeof(OldDreamCandle), "UpdatePrompt");
+
+        private static readonly FieldInfo? HauntedCandleObjectsField = AccessTools.Field(typeof(HauntedCandle), "_objectsVisibleInLight");
+        private static readonly FieldInfo? HauntedCandleLightsField = AccessTools.Field(typeof(HauntedCandle), "_lights");
+        private static readonly FieldInfo? HauntedCandleLastFadeField = AccessTools.Field(typeof(HauntedCandle), "_lastFadeTime");
+        private static readonly FieldInfo? HauntedCandleLitEventField = AccessTools.Field(typeof(HauntedCandle), "OnOldDreamCandleLit");
 
         private static readonly FieldInfo? NomaiGatewayOpenField = AccessTools.Field(typeof(NomaiGateway), "_open");
         private static readonly MethodInfo? NomaiGatewayOpenMethod = AccessTools.Method(typeof(NomaiGateway), "OpenGate", new[] { typeof(NomaiInterfaceSlot) });
@@ -148,7 +175,20 @@ namespace OWDirectMP.Mod
         private static readonly FieldInfo? SarcophagusSlightlyOpenField = AccessTools.Field(typeof(SarcophagusController), "_isSlightlyOpen");
         private static readonly FieldInfo? SarcophagusAnimField = AccessTools.Field(typeof(SarcophagusController), "_sarcophagusAnimation");
         private static readonly FieldInfo? SarcophagusInteractField = AccessTools.Field(typeof(SarcophagusController), "_interactReceiver");
+        private static readonly FieldInfo? SarcophagusMindProjField = AccessTools.Field(typeof(SarcophagusController), "_mindProjector");
+        private static readonly FieldInfo? SarcophagusQuietAudioField = AccessTools.Field(typeof(SarcophagusController), "_quietAudioVolume");
+        private static readonly FieldInfo? SarcophagusTunnelSwapField = AccessTools.Field(typeof(SarcophagusController), "_tunnelSwapVolume");
+        private static readonly FieldInfo? SarcophagusTunnelEntryField = AccessTools.Field(typeof(SarcophagusController), "_tunnelEntrywayTrigger");
+        private static readonly FieldInfo? SarcophagusAttemptOpenField = AccessTools.Field(typeof(SarcophagusController), "_attemptOpenAfterDelay");
         private static readonly MethodInfo? SarcophagusOnPressInteractMethod = AccessTools.Method(typeof(SarcophagusController), "OnPressInteract");
+
+        private static readonly FieldInfo? EclipseCodeCurrentIdxField = AccessTools.Field(typeof(EclipseCodeController3), "_currentFromIdx");
+        private static readonly FieldInfo? EclipseCodeDialsField = AccessTools.Field(typeof(EclipseCodeController3), "_dials");
+        private static readonly FieldInfo? EclipseCodeSensorRootField = AccessTools.Field(typeof(EclipseCodeController3), "_lightSensorRoot");
+        private static readonly FieldInfo? EclipseCodeGearField = AccessTools.Field(typeof(EclipseCodeController3), "_gearInterface");
+        private static readonly FieldInfo? RotaryDialSymbolField = AccessTools.Field(typeof(RotaryDial), "_symbolSelected");
+        private static readonly FieldInfo? RotaryDialNbSymbolsField = AccessTools.Field(typeof(RotaryDial), "_nbSymbols");
+        private static readonly MethodInfo? RotaryDialInstantRotateMethod = AccessTools.Method(typeof(RotaryDial), "InstantRotate");
 
         private static readonly MethodInfo? WineSwitchOnPressInteract = AccessTools.Method(typeof(WineCellarSwitch), "OnPressInteract");
         private static readonly MethodInfo? TorchOnDetectLight = AccessTools.Method(typeof(DreamTorchRealityProjector), "OnDetectLight");
@@ -191,6 +231,7 @@ namespace OWDirectMP.Mod
         private static bool _harmonyApplied;
         private static bool _cachesBuilt;
         private static float _warpInvincibleTimer;
+        private static bool _suppressBlowOutAudio;
 
         public static bool SuppressNetworkSend { get; private set; }
         public static bool IsRemotePlayerPilotingShip => _remoteShipPacket != null && (Time.unscaledTime - _lastRemoteShipTime < 0.65f);
@@ -725,6 +766,18 @@ namespace OWDirectMP.Mod
                     RegisterInCache(_sarcophagi, sc.transform, sc);
             }
 
+            foreach (var ec in Resources.FindObjectsOfTypeAll<EclipseCodeController3>())
+            {
+                if (ec != null && ec.gameObject.scene.IsValid())
+                    RegisterInCache(_eclipseCodes, ec.transform, ec);
+            }
+
+            foreach (var rd in Resources.FindObjectsOfTypeAll<RotaryDial>())
+            {
+                if (rd != null && rd.gameObject.scene.IsValid())
+                    RegisterInCache(_rotaryDials, rd.transform, rd);
+            }
+
             if (!_messengersRegistered)
             {
                 try
@@ -773,18 +826,27 @@ namespace OWDirectMP.Mod
                 return;
 
             var worldSnapshot = new List<WorldObjectStatePacket>(_knownWorldStates.Values);
-            for (int i = 0; i < worldSnapshot.Count; i++)
+            // Apply NomaiSlot states first so slot-driven controllers (e.g. NomaiElevator, NomaiGateway)
+            // fire first and are then immediately snapped by their own recorded Immediate state.
+            for (int pass = 0; pass < 2; pass++)
             {
-                var src = worldSnapshot[i];
-                var immediateCopy = new WorldObjectStatePacket
+                for (int i = 0; i < worldSnapshot.Count; i++)
                 {
-                    Kind = src.Kind,
-                    ObjectPath = src.ObjectPath,
-                    TargetPath = src.TargetPath,
-                    StateValue = src.StateValue,
-                    Immediate = true
-                };
-                ApplyWorldObjectState(immediateCopy);
+                    var src = worldSnapshot[i];
+                    bool isSlot = src.Kind == WorldObjectKind.NomaiSlot;
+                    if ((pass == 0 && !isSlot) || (pass == 1 && isSlot))
+                        continue;
+
+                    var immediateCopy = new WorldObjectStatePacket
+                    {
+                        Kind = src.Kind,
+                        ObjectPath = src.ObjectPath,
+                        TargetPath = src.TargetPath,
+                        StateValue = src.StateValue,
+                        Immediate = true
+                    };
+                    ApplyWorldObjectState(immediateCopy);
+                }
             }
 
             var socketSnapshot = new List<ItemSocketSyncPacket>(_knownSocketStates.Values);
@@ -849,6 +911,8 @@ namespace OWDirectMP.Mod
             _hauntedCandles.Clear();
             _nomaiGateways.Clear();
             _sarcophagi.Clear();
+            _eclipseCodes.Clear();
+            _rotaryDials.Clear();
             _sharedShipAttachPoint = null;
             _isBuckledToShip = false;
             _cachesBuilt = false;
@@ -1032,10 +1096,14 @@ namespace OWDirectMP.Mod
                             {
                                 var innerDoor = GhostAirlockInnerDoorField?.GetValue(airlock) as RotatingDoor;
                                 var outerDoor = GhostAirlockOuterDoorField?.GetValue(airlock) as RotatingDoor;
+                                var atmoVol = GhostAirlockAtmosphereVolField?.GetValue(airlock) as OWTriggerVolume;
                                 if (obj.StateValue == 1)
                                 {
                                     outerDoor?.SetOpenImmediate(false);
                                     innerDoor?.SetOpenImmediate(true);
+                                    GhostAirlockPressurizedField?.SetValue(airlock, true);
+                                    GhostAirlockBothDoorsClosedField?.SetValue(airlock, false);
+                                    atmoVol?.SetTriggerActivation(true);
                                     if (GhostAirlockInterfaceField?.GetValue(airlock) is AirlockInterface iface)
                                         iface.SetStartingPosition(true);
                                 }
@@ -1043,6 +1111,9 @@ namespace OWDirectMP.Mod
                                 {
                                     innerDoor?.SetOpenImmediate(false);
                                     outerDoor?.SetOpenImmediate(true);
+                                    GhostAirlockPressurizedField?.SetValue(airlock, false);
+                                    GhostAirlockBothDoorsClosedField?.SetValue(airlock, false);
+                                    atmoVol?.SetTriggerActivation(false);
                                     if (GhostAirlockInterfaceField?.GetValue(airlock) is AirlockInterface iface)
                                         iface.SetStartingPosition(false);
                                 }
@@ -1050,6 +1121,9 @@ namespace OWDirectMP.Mod
                                 {
                                     outerDoor?.SetOpenImmediate(false);
                                     innerDoor?.SetOpenImmediate(false);
+                                    GhostAirlockPressurizedField?.SetValue(airlock, false);
+                                    GhostAirlockBothDoorsClosedField?.SetValue(airlock, true);
+                                    atmoVol?.SetTriggerActivation(false);
                                 }
                             }
                             else if (obj.StateValue == 2)
@@ -1107,22 +1181,44 @@ namespace OWDirectMP.Mod
                             {
                                 if (!slot.IsActivated() || slot.GetOccupyingInterfaceOrb() != orb)
                                 {
-                                    orb.transform.position = slot.transform.position;
+                                    Vector3 slotPos = slot.transform.position;
+                                    orb.transform.position = slotPos;
+                                    if (NomaiOrbBodyField?.GetValue(orb) is OWRigidbody orbBody)
+                                        orbBody.SetPosition(slotPos);
                                     Physics.SyncTransforms();
-                                    NomaiOrbDraggingField?.SetValue(orb, false);
+
                                     var prevSlot = NomaiOrbOccupiedSlotField?.GetValue(orb) as NomaiInterfaceSlot;
                                     if (prevSlot != null && prevSlot != slot)
+                                    {
+                                        // Must set _isBeingDragged = true so attractive prevSlot actually checks exit radius
+                                        NomaiOrbDraggingField?.SetValue(orb, true);
                                         NomaiOrbCheckCollisionMethod?.Invoke(orb, new object[] { false });
+                                    }
+                                    NomaiOrbDraggingField?.SetValue(orb, false);
                                     NomaiOrbCheckCollisionMethod?.Invoke(orb, new object[] { false });
                                 }
                             }
                             else if (obj.StateValue == 0 && slot.IsActivated())
                             {
                                 var occupiedOrb = slot.GetOccupyingInterfaceOrb();
-                                if (occupiedOrb != null && (occupiedOrb.transform.position - slot.transform.position).sqrMagnitude > 0.04f)
+                                if (occupiedOrb != null)
                                 {
-                                    NomaiOrbDraggingField?.SetValue(occupiedOrb, false);
+                                    if ((occupiedOrb.transform.position - slot.transform.position).sqrMagnitude <= 0.04f)
+                                    {
+                                        Vector3 targetPos = ComputeOrbDeactivatePosition(occupiedOrb, slot);
+                                        occupiedOrb.transform.position = targetPos;
+                                        if (NomaiOrbBodyField?.GetValue(occupiedOrb) is OWRigidbody orbBody)
+                                        {
+                                            orbBody.SetPosition(targetPos);
+                                            if (NomaiOrbParentBodyField?.GetValue(occupiedOrb) is OWRigidbody parentBody)
+                                                orbBody.SetVelocity(parentBody.GetPointVelocity(targetPos));
+                                        }
+                                        Physics.SyncTransforms();
+                                    }
+                                    // Attractive slots ignore CheckOrbCollision when _isBeingDragged == false
+                                    NomaiOrbDraggingField?.SetValue(occupiedOrb, true);
                                     NomaiOrbCheckCollisionMethod?.Invoke(occupiedOrb, new object[] { false });
+                                    NomaiOrbDraggingField?.SetValue(occupiedOrb, false);
                                 }
                             }
                         }
@@ -1146,14 +1242,27 @@ namespace OWDirectMP.Mod
                                 : Mathf.Max(0, obj.StateValue);
                             int currDest = CageElevDestIdxField != null ? (int)CageElevDestIdxField.GetValue(elev) : -1;
 
-                            if (CageElevGhostInterfaceField?.GetValue(elev) is ElevatorGearInterface gear)
+                            var ghostIface = CageElevGhostInterfaceField?.GetValue(elev);
+                            if (ghostIface is ElevatorGearInterface gear)
                                 ElevatorGearGoingDownField?.SetValue(gear, targetIdx > 0);
+                            else if (ghostIface is EclipseElevatorController eclipseCtrl)
+                                EclipseElevSetStartPosMethod?.Invoke(eclipseCtrl, new object[] { targetIdx > 0 });
 
                             if (obj.Immediate)
                             {
                                 CageElevFromIdxField?.SetValue(elev, targetIdx);
                                 CageElevDestIdxField?.SetValue(elev, targetIdx);
                                 CageElevSetReachedMethod?.Invoke(elev, new object[] { true, true, true });
+                                if (CageElevOneShotAudioField?.GetValue(elev) is OWAudioSource oneShot && oneShot.isPlaying)
+                                    oneShot.Stop();
+                                bool hasWarp = CageElevHasWarpField != null && (bool)CageElevHasWarpField.GetValue(elev);
+                                if (hasWarp)
+                                {
+                                    bool passedWarp = targetIdx > 0;
+                                    CageElevWillPassWarpField?.SetValue(elev, false);
+                                    CageElevHasPassedWarpField?.SetValue(elev, passedWarp);
+                                    CageElevTeleportChainsProp?.SetValue(elev, passedWarp, null);
+                                }
                                 CageElevUpdateChainsMethod?.Invoke(elev, null);
                             }
                             else if (currDest != targetIdx)
@@ -1319,6 +1428,8 @@ namespace OWDirectMP.Mod
                             {
                                 PrisonElevTargetFloorField?.SetValue(pe, floorIdx);
                                 pe.enabled = false;
+                                if (PrisonElevLoopAudioField?.GetValue(pe) is OWAudioSource loopAudio && loopAudio.isPlaying)
+                                    loopAudio.Stop();
                                 PrisonElevSuspendAtTargetMethod?.Invoke(pe, new object[] { true });
                                 PrisonElevTryOpenDoorMethod?.Invoke(pe, null);
                             }
@@ -1405,6 +1516,7 @@ namespace OWDirectMP.Mod
                                         vol?.transform.Rotate(0f, 180f, 0f);
                                     }
                                     LinearElevGoingToEndField?.SetValue(linElev, targetGoingToEnd);
+                                    LinearElevHasGoneUpField?.SetValue(linElev, !targetGoingToEnd);
                                     LinearElevTargetPosField?.SetValue(linElev, targetPos);
                                     LinearElevStartLiftMethod?.Invoke(linElev, null);
                                 }
@@ -1427,6 +1539,8 @@ namespace OWDirectMP.Mod
                                 NomaiElevGoingDownField?.SetValue(nomaiElev, false);
                                 NomaiElevSpeedField?.SetValue(nomaiElev, 0f);
                                 nomaiElev.enabled = false;
+                                if (NomaiElevAudioField?.GetValue(nomaiElev) is OWAudioSource elevAudio && elevAudio.isPlaying)
+                                    elevAudio.Stop();
                                 if (root != null)
                                 {
                                     Vector3 lp = root.localPosition;
@@ -1457,7 +1571,11 @@ namespace OWDirectMP.Mod
                         {
                             bool targetLit = obj.StateValue == 1;
                             if (dreamTorch.IsLit() != targetLit)
-                                dreamTorch.SetLit(targetLit);
+                            {
+                                _suppressBlowOutAudio = true;
+                                try { dreamTorch.SetLit(targetLit); }
+                                finally { _suppressBlowOutAudio = false; }
+                            }
                         }
                         break;
 
@@ -1493,11 +1611,15 @@ namespace OWDirectMP.Mod
                                 }
                                 if (OldCandleLensFlareField?.GetValue(oldCandle) is LensFlare lf)
                                     lf.enabled = targetLit;
+                                if (OldCandleAudioVolField?.GetValue(oldCandle) is EffectVolume audioVol)
+                                    audioVol.SetVolumeActivation(targetLit);
                                 if (OldCandleInteractField?.GetValue(oldCandle) is InteractReceiver ir)
                                 {
                                     if (targetLit) ir.EnableInteraction();
                                     else ir.DisableInteraction();
                                 }
+                                if (OldCandleLitEventField?.GetValue(oldCandle) is OWEvent litEv)
+                                    litEv.Invoke();
                                 OldCandleUpdatePromptMethod?.Invoke(oldCandle, null);
                             }
                         }
@@ -1508,7 +1630,28 @@ namespace OWDirectMP.Mod
                         {
                             bool targetLit = obj.StateValue == 1;
                             if (hauntedCandle.IsLit() != targetLit)
-                                hauntedCandle.Lit(targetLit);
+                            {
+                                _suppressBlowOutAudio = true;
+                                try { hauntedCandle.Lit(targetLit); }
+                                finally { _suppressBlowOutAudio = false; }
+                            }
+                            if (obj.Immediate)
+                            {
+                                if (HauntedCandleObjectsField?.GetValue(hauntedCandle) is GameObject visObj)
+                                    visObj.SetActive(targetLit);
+                                if (HauntedCandleLightsField?.GetValue(hauntedCandle) is List<NomaiLamp> lamps)
+                                {
+                                    for (int li = 0; li < lamps.Count; li++)
+                                    {
+                                        if (lamps[li] != null)
+                                            lamps[li].FadeTo(targetLit ? 1f : 0f, 0f);
+                                    }
+                                }
+                                if (HauntedCandleLitEventField?.GetValue(hauntedCandle) is OWEvent litEv)
+                                    litEv.Invoke();
+                                HauntedCandleLastFadeField?.SetValue(hauntedCandle, Time.time);
+                                hauntedCandle.enabled = false;
+                            }
                         }
                         break;
 
@@ -1530,37 +1673,155 @@ namespace OWDirectMP.Mod
                             bool curSlightly = SarcophagusSlightlyOpenField != null && (bool)SarcophagusSlightlyOpenField.GetValue(sarco);
                             if (!curOpen)
                             {
+                                SarcophagusAttemptOpenField?.SetValue(sarco, false);
                                 if (obj.StateValue == 1 && !curSlightly)
                                 {
-                                    SarcophagusOnPressInteractMethod?.Invoke(sarco, null);
+                                    SarcophagusSlightlyOpenField?.SetValue(sarco, true);
+                                    if (SarcophagusAnimField?.GetValue(sarco) is Animation anim)
+                                    {
+                                        anim.Play("Sarcophagus_OpenFail_1");
+                                        if (obj.Immediate && anim["Sarcophagus_OpenFail_1"] is AnimationState st)
+                                        {
+                                            st.normalizedTime = 1f;
+                                            anim.Sample();
+                                        }
+                                    }
+                                    if (SarcophagusMindProjField?.GetValue(sarco) is MindProjectorTrigger mindProj && !mindProj.IsActive())
+                                        mindProj.SetProjectorActive(true);
+                                    if (SarcophagusInteractField?.GetValue(sarco) is InteractReceiver ir)
+                                        ir.EnableInteraction();
                                 }
                                 else if (obj.StateValue == 2)
                                 {
-                                    if (!obj.Immediate)
-                                        SarcophagusOnPressInteractMethod?.Invoke(sarco, null);
-                                    bool nowOpen = SarcophagusIsOpenField != null && (bool)SarcophagusIsOpenField.GetValue(sarco);
-                                    if (!nowOpen)
+                                    string clipName = curSlightly ? "Sarcophagus_Open_2" : "Sarcophagus_Open_1";
+                                    SarcophagusSlightlyOpenField?.SetValue(sarco, true);
+                                    SarcophagusIsOpenField?.SetValue(sarco, true);
+                                    if (SarcophagusAnimField?.GetValue(sarco) is Animation anim)
                                     {
-                                        SarcophagusSlightlyOpenField?.SetValue(sarco, true);
-                                        SarcophagusIsOpenField?.SetValue(sarco, true);
-                                        if (SarcophagusAnimField?.GetValue(sarco) is Animation anim)
+                                        anim.Play(clipName);
+                                        if (obj.Immediate && anim[clipName] is AnimationState st)
                                         {
-                                            anim.Play("Sarcophagus_Open_2");
-                                            if (obj.Immediate && anim["Sarcophagus_Open_2"] is AnimationState st)
-                                            {
-                                                st.normalizedTime = 1f;
-                                                anim.Sample();
-                                            }
+                                            st.normalizedTime = 1f;
+                                            anim.Sample();
                                         }
-                                        if (SarcophagusInteractField?.GetValue(sarco) is InteractReceiver ir)
-                                            ir.DisableInteraction();
+                                    }
+                                    if (SarcophagusMindProjField?.GetValue(sarco) is MindProjectorTrigger mindProj)
+                                        mindProj.SetProjectorActive(false);
+                                    if (SarcophagusQuietAudioField?.GetValue(sarco) is EffectVolume quietVol)
+                                        quietVol.SetVolumeActivation(true);
+                                    if (SarcophagusTunnelSwapField?.GetValue(sarco) is OWTriggerVolume swapVol)
+                                        swapVol.SetTriggerActivation(true);
+                                    if (SarcophagusTunnelEntryField?.GetValue(sarco) is OWTriggerVolume entryVol)
+                                        entryVol.SetTriggerActivation(true);
+                                    if (SarcophagusInteractField?.GetValue(sarco) is InteractReceiver ir)
+                                        ir.EnableInteraction();
+                                }
+                            }
+                        }
+                        break;
+
+                    case WorldObjectKind.EclipseCode:
+                        if (TryFind(_eclipseCodes, obj.ObjectPath, out EclipseCodeController3? codeCtrl) && codeCtrl != null)
+                        {
+                            var dials = EclipseCodeDialsField?.GetValue(codeCtrl) as RotaryDial[];
+                            if (dials != null && dials.Length > 0)
+                            {
+                                int targetIdx = Mathf.Clamp(obj.StateValue, 0, dials.Length - 1);
+                                int currIdx = EclipseCodeCurrentIdxField != null ? (int)EclipseCodeCurrentIdxField.GetValue(codeCtrl) : 0;
+                                if (currIdx != targetIdx)
+                                {
+                                    EclipseCodeCurrentIdxField?.SetValue(codeCtrl, targetIdx);
+                                    if (EclipseCodeSensorRootField?.GetValue(codeCtrl) is Transform rootTf && dials[targetIdx] != null)
+                                        rootTf.position = dials[targetIdx].GetCenterTransform().position;
+                                    if (!obj.Immediate && EclipseCodeGearField?.GetValue(codeCtrl) is GearInterfaceEffects gearFx)
+                                    {
+                                        float rot = targetIdx < currIdx ? -90f : 90f;
+                                        gearFx.AddRotation(rot, 1f);
                                     }
                                 }
                             }
                         }
                         break;
+
+                    case WorldObjectKind.RotaryDial:
+                        if (TryFind(_rotaryDials, obj.ObjectPath, out RotaryDial? dial) && dial != null)
+                        {
+                            int nbSymbols = RotaryDialNbSymbolsField != null ? Mathf.Max(1, (int)RotaryDialNbSymbolsField.GetValue(dial)) : 12;
+                            int targetSym = ((obj.StateValue % nbSymbols) + nbSymbols) % nbSymbols;
+                            if (dial.GetSymbolSelected() != targetSym)
+                            {
+                                RotaryDialSymbolField?.SetValue(dial, targetSym);
+                                RotaryDialInstantRotateMethod?.Invoke(dial, null);
+                            }
+                        }
+                        break;
                 }
             });
+        }
+
+        private static Vector3 ComputeOrbDeactivatePosition(NomaiInterfaceOrb orb, NomaiInterfaceSlot slot)
+        {
+            float radius = NomaiSlotRadiusField != null ? (float)NomaiSlotRadiusField.GetValue(slot) : 0.35f;
+            float exitRadius = NomaiSlotExitRadiusField != null ? (float)NomaiSlotExitRadiusField.GetValue(slot) : 0.45f;
+            float minClearance = Mathf.Max(radius, exitRadius) + 0.2f;
+
+            Vector3 slotPos = slot.transform.position;
+            Vector3 candidate = slotPos + slot.transform.up * minClearance;
+
+            if (NomaiOrbSlotsField?.GetValue(orb) is NomaiInterfaceSlot[] slots && slots.Length > 1)
+            {
+                Vector3 centroid = Vector3.zero;
+                int count = 0;
+                for (int i = 0; i < slots.Length; i++)
+                {
+                    if (slots[i] != null)
+                    {
+                        centroid += slots[i].transform.position;
+                        count++;
+                    }
+                }
+                if (count > 1)
+                {
+                    centroid /= count;
+                    Vector3 toCentroid = centroid - slotPos;
+                    float distToCentroid = toCentroid.magnitude;
+                    if (distToCentroid > minClearance + 0.05f)
+                    {
+                        candidate = slotPos + toCentroid.normalized * minClearance;
+                    }
+                    else
+                    {
+                        // Pick direction toward first other slot scaled safely outside exitRadius
+                        for (int i = 0; i < slots.Length; i++)
+                        {
+                            var other = slots[i];
+                            if (other != null && other != slot)
+                            {
+                                Vector3 diff = other.transform.position - slotPos;
+                                if (diff.magnitude > minClearance * 2f)
+                                {
+                                    candidate = slotPos + diff.normalized * minClearance;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            bool freezeZ = NomaiOrbFreezeZField != null && (bool)NomaiOrbFreezeZField.GetValue(orb);
+            if (freezeZ && NomaiOrbBodyField?.GetValue(orb) is OWRigidbody orbBody)
+            {
+                Transform origParent = orbBody.GetOrigParent();
+                if (origParent != null && NomaiOrbOrigZField != null)
+                {
+                    Vector3 localPos = origParent.InverseTransformPoint(candidate);
+                    localPos.z = (float)NomaiOrbOrigZField.GetValue(orb);
+                    candidate = origParent.TransformPoint(localPos);
+                }
+            }
+
+            return candidate;
         }
 
         private static GameObject FindRaftDetectorObject(RaftController raft)
@@ -2201,6 +2462,34 @@ namespace OWDirectMP.Mod
             }
         }
 
+        [HarmonyPatch(typeof(Elevator), "Update")]
+        private static class LinearElevatorUpdatePatch
+        {
+            private static void Prefix(Elevator __instance, out Vector3 __state)
+            {
+                __state = __instance != null ? __instance.transform.position : Vector3.zero;
+            }
+
+            private static void Postfix(Elevator __instance, Vector3 __state)
+            {
+                if (__instance == null) return;
+                Vector3 delta = __instance.transform.position - __state;
+                if (delta.sqrMagnitude < 1e-8f) return;
+
+                if (PlayerState.IsAttached() || PlayerState.IsInsideShip()) return;
+                var playerBody = Locator.GetPlayerBody();
+                var playerCtrl = Locator.GetPlayerController();
+                if (playerBody == null || playerCtrl == null || !playerCtrl.IsGrounded()) return;
+
+                Vector3 localRel = __instance.transform.InverseTransformDirection(playerBody.GetPosition() - __state);
+                if (localRel.y >= -0.6f && localRel.y <= 2.4f && (localRel.x * localRel.x + localRel.z * localRel.z) <= 5.0f)
+                {
+                    playerBody.SetPosition(playerBody.GetPosition() + delta);
+                    Physics.SyncTransforms();
+                }
+            }
+        }
+
         [HarmonyPatch(typeof(NomaiElevator), "OnUpSwitchTriggered")]
         private static class NomaiElevatorUpPatch
         {
@@ -2259,22 +2548,6 @@ namespace OWDirectMP.Mod
         {
             private static void Postfix(NomaiGateway __instance) =>
                 NotifyObject(__instance, WorldObjectKind.NomaiGateway, 0);
-        }
-
-        [HarmonyPatch(typeof(SarcophagusController), "OnPressInteract")]
-        private static class SarcophagusInteractPatch
-        {
-            private static void Prefix(SarcophagusController __instance, out int __state)
-            {
-                __state = GetSarcophagusState(__instance);
-            }
-
-            private static void Postfix(SarcophagusController __instance, int __state)
-            {
-                int now = GetSarcophagusState(__instance);
-                if (now != __state && now > 0)
-                    NotifyObject(__instance, WorldObjectKind.Sarcophagus, now);
-            }
         }
 
         [HarmonyPatch(typeof(SarcophagusController), "Update")]
@@ -2360,18 +2633,6 @@ namespace OWDirectMP.Mod
             private static void Postfix(RaftCarrier __instance, GameObject hitObj) => NotifyRaftCarrierEntry(__instance, hitObj);
         }
 
-        [HarmonyPatch(typeof(RaftDock), "OnEntry")]
-        private static class RaftDockOnEntryPatch
-        {
-            private static void Postfix(RaftDock __instance, GameObject hitObj) => NotifyRaftCarrierEntry(__instance, hitObj);
-        }
-
-        [HarmonyPatch(typeof(DamRaftLift), "OnEntry")]
-        private static class DamRaftLiftOnEntryPatch
-        {
-            private static void Postfix(DamRaftLift __instance, GameObject hitObj) => NotifyRaftCarrierEntry(__instance, hitObj);
-        }
-
         [HarmonyPatch(typeof(RaftDock), "OnPressInteract")]
         private static class RaftDockPressInteractPatch
         {
@@ -2436,18 +2697,40 @@ namespace OWDirectMP.Mod
                 NotifyObject(__instance, WorldObjectKind.ShipTractorBeam, 0);
         }
 
-        [HarmonyPatch(typeof(AbstractGhostElevatorInterface), "CallOnUpEvent")]
-        private static class GhostElevUpPatch
+        [HarmonyPatch(typeof(EclipseCodeController3), "GoUp")]
+        private static class EclipseCodeGoUpPatch
         {
-            private static void Postfix(AbstractGhostElevatorInterface __instance) =>
-                NotifyObject(__instance, WorldObjectKind.GhostElevator, 1);
+            private static void Postfix(EclipseCodeController3 __instance)
+            {
+                if (__instance == null || EclipseCodeCurrentIdxField == null) return;
+                NotifyObject(__instance, WorldObjectKind.EclipseCode, (int)EclipseCodeCurrentIdxField.GetValue(__instance));
+            }
         }
 
-        [HarmonyPatch(typeof(AbstractGhostElevatorInterface), "CallOnDownEvent")]
-        private static class GhostElevDownPatch
+        [HarmonyPatch(typeof(EclipseCodeController3), "GoDown")]
+        private static class EclipseCodeGoDownPatch
         {
-            private static void Postfix(AbstractGhostElevatorInterface __instance) =>
-                NotifyObject(__instance, WorldObjectKind.GhostElevator, 0);
+            private static void Postfix(EclipseCodeController3 __instance)
+            {
+                if (__instance == null || EclipseCodeCurrentIdxField == null) return;
+                NotifyObject(__instance, WorldObjectKind.EclipseCode, (int)EclipseCodeCurrentIdxField.GetValue(__instance));
+            }
+        }
+
+        [HarmonyPatch(typeof(RotaryDial), nameof(RotaryDial.StopRotation))]
+        private static class RotaryDialStopPatch
+        {
+            private static void Postfix(RotaryDial __instance)
+            {
+                if (__instance == null) return;
+                NotifyObject(__instance, WorldObjectKind.RotaryDial, __instance.GetSymbolSelected());
+            }
+        }
+
+        [HarmonyPatch(typeof(PlayerAudioController), nameof(PlayerAudioController.PlayMarshmallowBlowOut))]
+        private static class BlowOutAudioSuppressPatch
+        {
+            private static bool Prefix() => !_suppressBlowOutAudio;
         }
 
         [HarmonyPatch(typeof(PrisonCellElevator), "CallElevatorToFloor")]
@@ -2579,8 +2862,9 @@ namespace OWDirectMP.Mod
                 Vector3 sensorOffset = SingleLightSensorLocalOffsetField != null ? (Vector3)SingleLightSensorLocalOffsetField.GetValue(__instance) : Vector3.zero;
                 Vector3 sensorPos = __instance.transform.TransformPoint(sensorOffset);
 
-                float maxDist = SingleLightSensorMaxDistanceField != null ? (float)SingleLightSensorMaxDistanceField.GetValue(__instance) : 30f;
-                if (maxDist <= 0.01f) maxDist = 30f;
+                float maxDist = SingleLightSensorMaxDistanceField != null ? (float)SingleLightSensorMaxDistanceField.GetValue(__instance) : 35f;
+                if (float.IsNaN(maxDist) || float.IsInfinity(maxDist) || maxDist > 80f) maxDist = 45f;
+                else if (maxDist <= 0.01f) maxDist = 35f;
                 float maxDistSqr = maxDist * maxDist;
 
                 bool directional = SingleLightSensorDirectionalField != null && (bool)SingleLightSensorDirectionalField.GetValue(__instance);
@@ -2606,8 +2890,16 @@ namespace OWDirectMP.Mod
                     float dist = Mathf.Sqrt(sqrDist);
                     Vector3 dirToSensor = toSensor / dist;
 
-                    // Beam cone angle check (~30 deg cone)
-                    if (Vector3.Angle(proxy.FlashlightForward, dirToSensor) > 30f)
+                    // Remote player packet carries body yaw without camera pitch: check horizontal cone + generous 3D pitch window
+                    Vector3 up = proxy.PlayerTransform != null ? proxy.PlayerTransform.up : Vector3.up;
+                    Vector3 flatFwd = Vector3.ProjectOnPlane(proxy.FlashlightForward, up);
+                    Vector3 flatDir = Vector3.ProjectOnPlane(dirToSensor, up);
+                    if (flatFwd.sqrMagnitude > 0.001f && flatDir.sqrMagnitude > 0.001f)
+                    {
+                        if (Vector3.Angle(flatFwd, flatDir) > 32f)
+                            continue;
+                    }
+                    if (Vector3.Angle(proxy.FlashlightForward, dirToSensor) > 65f)
                         continue;
 
                     Vector3 sensorWorldDir = directional ? __instance.transform.TransformDirection(localDir) : dirToSensor;

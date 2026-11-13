@@ -131,6 +131,7 @@ namespace OWDirectMP.Mod
 
             var lightGo = new GameObject("RemoteFlashlight");
             lightGo.transform.SetParent(_playerRoot.transform, false);
+            lightGo.transform.localPosition = new Vector3(0f, 0.75f, 0.25f);
             _flashlight = lightGo.AddComponent<Light>();
             _flashlight.type = LightType.Spot;
             _flashlight.range = 35f;
