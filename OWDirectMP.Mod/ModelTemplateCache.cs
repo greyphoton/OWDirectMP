@@ -75,6 +75,9 @@ namespace OWDirectMP.Mod
 
             var clone = Object.Instantiate(_shipTemplate, parent, false);
             clone.name = "OWShipVisual";
+            clone.transform.localPosition = Vector3.zero;
+            clone.transform.localRotation = Quaternion.identity;
+            clone.transform.localScale = Vector3.one;
             clone.SetActive(true);
             return clone;
         }
@@ -130,13 +133,30 @@ namespace OWDirectMP.Mod
                 }
 
                 var wrapper = new GameObject("PlayerTemplateWrapper");
-                wrapper.transform.SetParent(_cacheRoot!.transform, false);
-                wrapper.transform.localPosition = playerTf.InverseTransformPoint(animCtrl.transform.position);
-                wrapper.transform.localRotation = Quaternion.Inverse(playerTf.rotation) * animCtrl.transform.rotation;
+                wrapper.transform.SetParent(null, false);
+                wrapper.transform.position = Vector3.zero;
+                wrapper.transform.rotation = Quaternion.identity;
                 wrapper.transform.localScale = Vector3.one;
+                wrapper.SetActive(true);
 
-                var srcToDstMap = new Dictionary<Transform, Transform>();
-                var clonedRoot = CloneHierarchyVisual(animCtrl.transform, wrapper.transform, thrusterRenderers, srcToDstMap);
+                bool suitedWasActive = suitedGroup != null && suitedGroup.activeSelf;
+                GameObject clonedRoot;
+                Dictionary<Transform, Transform> srcToDstMap = new Dictionary<Transform, Transform>();
+                try
+                {
+                    if (suitedGroup != null && !suitedWasActive)
+                        suitedGroup.SetActive(true);
+
+                    clonedRoot = CloneHierarchyVisual(animCtrl.transform, wrapper.transform, thrusterRenderers, srcToDstMap);
+                    clonedRoot.transform.localPosition = new Vector3(0f, -1f, 0f);
+                    clonedRoot.transform.localRotation = Quaternion.identity;
+                    clonedRoot.transform.localScale = animCtrl.transform.localScale;
+                }
+                finally
+                {
+                    if (suitedGroup != null && suitedGroup.activeSelf != suitedWasActive)
+                        suitedGroup.SetActive(suitedWasActive);
+                }
 
                 // Remap SkinnedMeshRenderer bones
                 foreach (var smr in animCtrl.GetComponentsInChildren<SkinnedMeshRenderer>(true))
@@ -196,6 +216,16 @@ namespace OWDirectMP.Mod
                         r.shadowCastingMode = ShadowCastingMode.On;
                     }
                 }
+
+                // Self-calibrating world-space height normalization while wrapper is active at origin
+                dstAnim.Update(0f);
+                NormalizePlayerTemplateScale(clonedRoot, log);
+
+                wrapper.SetActive(false);
+                wrapper.transform.SetParent(_cacheRoot!.transform, false);
+                wrapper.transform.localPosition = Vector3.zero;
+                wrapper.transform.localRotation = Quaternion.identity;
+                wrapper.transform.localScale = Vector3.one;
 
                 log?.Invoke("[OWDirectMP] Pure visual reconstruction of Outer Wilds player model complete.");
                 return wrapper;
@@ -258,10 +288,10 @@ namespace OWDirectMP.Mod
 
             map[src] = dstObj.transform;
 
-            // Copy MeshFilter & MeshRenderer if present, valid, and not blacklisted
+            // Copy MeshFilter & MeshRenderer if present and valid (even if currently disabled on source)
             var mf = src.GetComponent<MeshFilter>();
             var mr = src.GetComponent<MeshRenderer>();
-            if (mf != null && mr != null && mf.sharedMesh != null && mr.enabled)
+            if (mf != null && mr != null && mf.sharedMesh != null)
             {
                 bool isThruster = thrusters.Contains(mr);
                 bool isShadowsOnly = mr.shadowCastingMode == ShadowCastingMode.ShadowsOnly;
@@ -302,6 +332,77 @@ namespace OWDirectMP.Mod
             }
 
             return dstObj;
+        }
+
+        private static void NormalizePlayerTemplateScale(GameObject clonedRoot, Action<string>? log)
+        {
+            if (TryComputeVisualBounds(clonedRoot, out Bounds bounds))
+            {
+                float height = bounds.size.y;
+                if (height > 0.005f && (height < 1.35f || height > 2.45f))
+                {
+                    float scaleFactor = 1.85f / height;
+                    clonedRoot.transform.localScale *= scaleFactor;
+                    TryComputeVisualBounds(clonedRoot, out bounds);
+                }
+
+                // Align feet to y = -0.98m and X/Z center to 0
+                Vector3 pos = clonedRoot.transform.localPosition;
+                pos.x -= bounds.center.x;
+                pos.z -= bounds.center.z;
+                pos.y += (-0.98f - bounds.min.y);
+                clonedRoot.transform.localPosition = pos;
+
+                TryComputeVisualBounds(clonedRoot, out bounds);
+                log?.Invoke($"[OWDirectMP] Calibrated player template: height={bounds.size.y:F2}m scale={clonedRoot.transform.localScale} localPos={clonedRoot.transform.localPosition}");
+            }
+            else
+            {
+                log?.Invoke("[OWDirectMP] Could not compute player template bounds; using fallback scale.");
+            }
+        }
+
+        private static bool TryComputeVisualBounds(GameObject root, out Bounds combined)
+        {
+            combined = new Bounds();
+            bool hasBounds = false;
+
+            foreach (var r in root.GetComponentsInChildren<Renderer>(false))
+            {
+                if (r == null || !r.enabled) continue;
+                if (r.gameObject.name.Contains(ThrusterTag) ||
+                    r.gameObject.name.IndexOf("Thruster", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    r.gameObject.name.IndexOf("Flame", StringComparison.OrdinalIgnoreCase) >= 0)
+                    continue;
+
+                Bounds b = r.bounds;
+                if (b.size.sqrMagnitude < 1e-6f && r is SkinnedMeshRenderer smr && smr.sharedMesh != null)
+                {
+                    // Transform local mesh bounds if SkinnedMeshRenderer hasn't ticked yet
+                    var lb = smr.sharedMesh.bounds;
+                    Vector3 center = smr.transform.TransformPoint(lb.center);
+                    Vector3 lossy = smr.transform.lossyScale;
+                    Vector3 size = new Vector3(
+                        Mathf.Abs(lb.size.x * lossy.x),
+                        Mathf.Abs(lb.size.y * lossy.y),
+                        Mathf.Abs(lb.size.z * lossy.z));
+                    b = new Bounds(center, size);
+                }
+
+                if (b.size.sqrMagnitude < 1e-6f) continue;
+
+                if (!hasBounds)
+                {
+                    combined = b;
+                    hasBounds = true;
+                }
+                else
+                {
+                    combined.Encapsulate(b);
+                }
+            }
+
+            return hasBounds;
         }
 
         private static bool ShouldPruneSubtree(Transform node)

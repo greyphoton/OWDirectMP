@@ -42,7 +42,9 @@ namespace OWDirectMP.Shared
         JetpackOn = 1 << 0,
         FlashlightOn = 1 << 1,
         IsDead = 1 << 2,
-        InShip = 1 << 3
+        InShip = 1 << 3,
+        AtFlightConsole = 1 << 4,
+        WearingSuit = 1 << 5
     }
 
     public enum WorldObjectKind : byte
@@ -54,7 +56,15 @@ namespace OWDirectMP.Shared
         DreamCandle = 5,
         GhostDoor = 6,
         RaftCarrier = 7,
-        DreamObjectProjector = 8
+        DreamObjectProjector = 8,
+        DreamProjection = 9,
+        RaftDock = 10,
+        ShipHatch = 11,
+        ShipTractorBeam = 12,
+        GhostElevator = 13,
+        PrisonCellElevator = 14,
+        WineCellarSwitch = 15,
+        TorchProjector = 16
     }
 
     public enum PlayerActionType : byte

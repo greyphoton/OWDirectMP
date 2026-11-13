@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Reflection;
 using HarmonyLib;
 using OWDirectMP.Shared;
 using UnityEngine;
@@ -9,6 +10,13 @@ namespace OWDirectMP.Mod
 {
     public static class SharedWorldManager
     {
+        private sealed class RemoteRaftState
+        {
+            public RaftSyncPacket Packet = null!;
+            public float LastReceiveTime;
+            public bool ForcesDisabled;
+        }
+
         private static readonly Dictionary<string, AbstractDoor> _doors = new Dictionary<string, AbstractDoor>(StringComparer.Ordinal);
         private static readonly Dictionary<string, NomaiInterfaceSlot> _slots = new Dictionary<string, NomaiInterfaceSlot>(StringComparer.Ordinal);
         private static readonly Dictionary<string, NomaiInterfaceOrb> _orbs = new Dictionary<string, NomaiInterfaceOrb>(StringComparer.Ordinal);
@@ -20,25 +28,84 @@ namespace OWDirectMP.Mod
         private static readonly Dictionary<string, OWItem> _items = new Dictionary<string, OWItem>(StringComparer.Ordinal);
         private static readonly Dictionary<string, RaftController> _rafts = new Dictionary<string, RaftController>(StringComparer.Ordinal);
         private static readonly Dictionary<string, RaftCarrier> _raftCarriers = new Dictionary<string, RaftCarrier>(StringComparer.Ordinal);
+        private static readonly Dictionary<string, RaftDock> _raftDocks = new Dictionary<string, RaftDock>(StringComparer.Ordinal);
         private static readonly Dictionary<string, GhostAirlock> _ghostAirlocks = new Dictionary<string, GhostAirlock>(StringComparer.Ordinal);
         private static readonly Dictionary<string, PictureFrameDoorInterface> _pictureFrames = new Dictionary<string, PictureFrameDoorInterface>(StringComparer.Ordinal);
         private static readonly Dictionary<string, LightCodeDoor> _lightCodeDoors = new Dictionary<string, LightCodeDoor>(StringComparer.Ordinal);
         private static readonly Dictionary<string, DreamObjectProjector> _dreamProjectors = new Dictionary<string, DreamObjectProjector>(StringComparer.Ordinal);
+        private static readonly Dictionary<string, DreamObjectProjection> _dreamProjections = new Dictionary<string, DreamObjectProjection>(StringComparer.Ordinal);
+        private static readonly Dictionary<string, DreamTorchRealityProjector> _torchProjectors = new Dictionary<string, DreamTorchRealityProjector>(StringComparer.Ordinal);
+        private static readonly Dictionary<string, HatchController> _shipHatches = new Dictionary<string, HatchController>(StringComparer.Ordinal);
+        private static readonly Dictionary<string, ShipTractorBeamSwitch> _tractorBeams = new Dictionary<string, ShipTractorBeamSwitch>(StringComparer.Ordinal);
+        private static readonly Dictionary<string, AbstractGhostElevatorInterface> _ghostElevators = new Dictionary<string, AbstractGhostElevatorInterface>(StringComparer.Ordinal);
+        private static readonly Dictionary<string, PrisonCellElevator> _prisonElevators = new Dictionary<string, PrisonCellElevator>(StringComparer.Ordinal);
+        private static readonly Dictionary<string, WineCellarSwitch> _wineSwitches = new Dictionary<string, WineCellarSwitch>(StringComparer.Ordinal);
 
-        private static readonly System.Reflection.MethodInfo? GhostAirlockOnOpen = AccessTools.Method(typeof(GhostAirlock), "OnOpen");
-        private static readonly System.Reflection.MethodInfo? GhostAirlockOnClose = AccessTools.Method(typeof(GhostAirlock), "OnClose");
-        private static readonly System.Reflection.MethodInfo? GhostAirlockSetOpenImmediate = AccessTools.Method(typeof(GhostAirlock), "SetOpenImmediate", new[] { typeof(bool) });
-        private static readonly System.Reflection.MethodInfo? PictureFrameToggle = AccessTools.Method(typeof(PictureFrameDoorInterface), "ToggleOpenState");
-        private static readonly System.Reflection.MethodInfo? LightCodeDoorSetActive = AccessTools.Method(typeof(LightCodeDoor), "SetActive", new[] { typeof(bool) });
+        // Persistent loop state (re-applied if local player dies & respawns mid-session)
+        private static readonly Dictionary<string, WorldObjectStatePacket> _knownWorldStates = new Dictionary<string, WorldObjectStatePacket>(StringComparer.Ordinal);
+        private static readonly Dictionary<string, ItemSocketSyncPacket> _knownSocketStates = new Dictionary<string, ItemSocketSyncPacket>(StringComparer.Ordinal);
+        private static readonly Dictionary<string, RemoteRaftState> _remoteRaftStates = new Dictionary<string, RemoteRaftState>(StringComparer.Ordinal);
+
+        // Cached reflection handles
+        private static readonly MethodInfo? GhostAirlockOnOpen = AccessTools.Method(typeof(GhostAirlock), "OnOpen");
+        private static readonly MethodInfo? GhostAirlockOnClose = AccessTools.Method(typeof(GhostAirlock), "OnClose");
+        private static readonly MethodInfo? GhostAirlockOnRotate = AccessTools.Method(typeof(GhostAirlock), "OnRotate");
+        private static readonly MethodInfo? GhostAirlockSetOpenImmediate = AccessTools.Method(typeof(GhostAirlock), "SetOpenImmediate", new[] { typeof(bool) });
+        private static readonly FieldInfo? GhostAirlockInterfaceField = AccessTools.Field(typeof(GhostAirlock), "_interface");
+        private static readonly FieldInfo? GhostAirlockInnerDoorField = AccessTools.Field(typeof(GhostAirlock), "_innerDoor");
+        private static readonly FieldInfo? GhostAirlockOuterDoorField = AccessTools.Field(typeof(GhostAirlock), "_outerDoor");
+
+        private static readonly MethodInfo? PictureFrameToggle = AccessTools.Method(typeof(PictureFrameDoorInterface), "ToggleOpenState");
+        private static readonly MethodInfo? PictureFrameUpdatePrompt = AccessTools.Method(typeof(PictureFrameDoorInterface), "UpdatePrompt");
+        private static readonly FieldInfo? PictureFrameDoorField = AccessTools.Field(typeof(PictureFrameDoorInterface), "_door");
+
+        private static readonly MethodInfo? GhostDoorCallOpen = AccessTools.Method(typeof(AbstractGhostDoorInterface), "CallOpenEvent");
+        private static readonly MethodInfo? GhostDoorCallClose = AccessTools.Method(typeof(AbstractGhostDoorInterface), "CallCloseEvent");
+
+        private static readonly MethodInfo? LightCodeDoorSetActive = AccessTools.Method(typeof(LightCodeDoor), "SetActive", new[] { typeof(bool) });
+
+        private static readonly FieldInfo? RaftLightSensorsField = AccessTools.Field(typeof(RaftController), "_lightSensors");
+        private static readonly FieldInfo? RaftMovingToTargetField = AccessTools.Field(typeof(RaftController), "_movingToTarget");
+        private static readonly MethodInfo? RaftUnsuspendMethod = AccessTools.Method(typeof(RaftController), "Unsuspend");
+        private static readonly MethodInfo? RaftCarrierOnEntryMethod = AccessTools.Method(typeof(RaftCarrier), "OnEntry", new[] { typeof(GameObject) });
+        private static readonly MethodInfo? RaftDockOnPressInteractMethod = AccessTools.Method(typeof(RaftDock), "OnPressInteract");
+
+        private static readonly MethodInfo? HatchOpenMethod = AccessTools.Method(typeof(HatchController), "OpenHatch");
+        private static readonly MethodInfo? HatchCloseMethod = AccessTools.Method(typeof(HatchController), "CloseHatch");
+
+        private static readonly MethodInfo? GhostElevCallUp = AccessTools.Method(typeof(AbstractGhostElevatorInterface), "CallOnUpEvent");
+        private static readonly MethodInfo? GhostElevCallDown = AccessTools.Method(typeof(AbstractGhostElevatorInterface), "CallOnDownEvent");
+        private static readonly MethodInfo? GhostElevCallActivate = AccessTools.Method(typeof(AbstractGhostElevatorInterface), "CallOnActivateEvent");
+
+        private static readonly MethodInfo? PrisonElevCallToFloor = AccessTools.Method(typeof(PrisonCellElevator), "CallElevatorToFloor", new[] { typeof(int) });
+        private static readonly MethodInfo? WineSwitchOnPressInteract = AccessTools.Method(typeof(WineCellarSwitch), "OnPressInteract");
+        private static readonly MethodInfo? TorchOnDetectLight = AccessTools.Method(typeof(DreamTorchRealityProjector), "OnDetectLight");
+        private static readonly MethodInfo? TorchOnDetectDarkness = AccessTools.Method(typeof(DreamTorchRealityProjector), "OnDetectDarkness");
+
+        private static readonly FieldInfo? AttachLockTurningField = AccessTools.Field(typeof(PlayerAttachPoint), "_lockPlayerTurning");
+        private static readonly FieldInfo? AttachMatchRotField = AccessTools.Field(typeof(PlayerAttachPoint), "_matchRotation");
+        private static readonly FieldInfo? AttachCenterCameraField = AccessTools.Field(typeof(PlayerAttachPoint), "_centerCamera");
+        private static readonly FieldInfo? AttachPlayerTfField = AccessTools.Field(typeof(PlayerAttachPoint), "_playerTransform");
+        private static readonly FieldInfo? AttachPlayerBodyField = AccessTools.Field(typeof(PlayerAttachPoint), "_playerOWRigidbody");
+        private static readonly FieldInfo? AttachPlayerCtrlField = AccessTools.Field(typeof(PlayerAttachPoint), "_playerController");
+        private static readonly FieldInfo? AttachFpsCamField = AccessTools.Field(typeof(PlayerAttachPoint), "_fpsCamController");
 
         private static readonly List<NomaiInterfaceSlot> _subscribedSlots = new List<NomaiInterfaceSlot>();
         private static readonly List<AbstractGhostDoorInterface> _subscribedGhostDoors = new List<AbstractGhostDoorInterface>();
+
+        // Shared Ship state
+        private static PlayerAttachPoint? _sharedShipAttachPoint;
+        private static bool _isBuckledToShip;
+        private static ShipStatePacket? _remoteShipPacket;
+        private static float _lastRemoteShipTime = -100f;
 
         private static bool _harmonyApplied;
         private static bool _cachesBuilt;
         private static float _warpInvincibleTimer;
 
         public static bool SuppressNetworkSend { get; private set; }
+        public static bool IsRemotePlayerPilotingShip => _remoteShipPacket != null && (Time.unscaledTime - _lastRemoteShipTime < 0.65f);
+        public static bool IsBuckledToSharedShip => _isBuckledToShip && _sharedShipAttachPoint != null && PlayerState.IsAttached();
 
         public static event Action<string>? OnLocalFactRevealed;
         public static event Action<WorldObjectStatePacket>? OnLocalWorldObjectChanged;
@@ -81,6 +148,196 @@ namespace OWDirectMP.Mod
             finally
             {
                 SuppressNetworkSend = prev;
+            }
+        }
+
+        public static void ClearLoopState()
+        {
+            _knownWorldStates.Clear();
+            _knownSocketStates.Clear();
+            _remoteRaftStates.Clear();
+            _remoteShipPacket = null;
+            _lastRemoteShipTime = -100f;
+            _isBuckledToShip = false;
+            _sharedShipAttachPoint = null;
+        }
+
+        public static PlayerAttachPoint? EnsureSharedShipAttachPoint()
+        {
+            Transform? shipTf = Locator.GetShipTransform();
+            if (shipTf == null)
+                return null;
+
+            if (_sharedShipAttachPoint != null && _sharedShipAttachPoint.transform.parent == shipTf)
+                return _sharedShipAttachPoint;
+
+            Transform? existing = shipTf.Find("OWDirectMP_PassengerBuckle");
+            GameObject buckleGo = existing != null ? existing.gameObject : new GameObject("OWDirectMP_PassengerBuckle");
+            if (existing == null)
+            {
+                buckleGo.transform.SetParent(shipTf, false);
+                buckleGo.transform.localPosition = new Vector3(0f, 0.85f, -1.25f);
+                buckleGo.transform.localRotation = Quaternion.identity;
+            }
+            buckleGo.SetActive(true);
+
+            var attach = buckleGo.GetComponent<PlayerAttachPoint>() ?? buckleGo.AddComponent<PlayerAttachPoint>();
+            AttachLockTurningField?.SetValue(attach, false);
+            AttachMatchRotField?.SetValue(attach, true);
+            AttachCenterCameraField?.SetValue(attach, false);
+
+            // Populate references immediately in case Awake/Start hasn't ticked yet
+            if (AttachPlayerTfField?.GetValue(attach) == null)
+                AttachPlayerTfField?.SetValue(attach, Locator.GetPlayerTransform());
+            if (AttachPlayerBodyField?.GetValue(attach) == null)
+                AttachPlayerBodyField?.SetValue(attach, Locator.GetPlayerBody());
+            if (AttachPlayerCtrlField?.GetValue(attach) == null)
+                AttachPlayerCtrlField?.SetValue(attach, Locator.GetPlayerController());
+            if (AttachFpsCamField?.GetValue(attach) == null)
+                AttachFpsCamField?.SetValue(attach, Locator.GetPlayerCameraController());
+
+            _sharedShipAttachPoint = attach;
+            return attach;
+        }
+
+        public static void UnbuckleFromSharedShip()
+        {
+            try
+            {
+                if (_sharedShipAttachPoint != null && PlayerState.IsAttached())
+                {
+                    _sharedShipAttachPoint.DetachPlayer();
+                }
+            }
+            catch { }
+            _isBuckledToShip = false;
+        }
+
+        public static bool ToggleSharedShipBuckle(bool warpInsideCabin = false)
+        {
+            if (IsBuckledToSharedShip)
+            {
+                UnbuckleFromSharedShip();
+                return false;
+            }
+
+            var attach = EnsureSharedShipAttachPoint();
+            Transform? shipTf = Locator.GetShipTransform();
+            OWRigidbody? shipBody = Locator.GetShipBody();
+            OWRigidbody? playerBody = Locator.GetPlayerBody();
+            if (attach == null || shipTf == null || shipBody == null || playerBody == null)
+                return false;
+
+            SetWarpInvincible(3.0f);
+
+            // Re-ensure PlayerAttachPoint references before AttachPlayer()
+            AttachLockTurningField?.SetValue(attach, false);
+            AttachMatchRotField?.SetValue(attach, true);
+            AttachCenterCameraField?.SetValue(attach, false);
+            if (AttachPlayerTfField?.GetValue(attach) == null)
+                AttachPlayerTfField?.SetValue(attach, Locator.GetPlayerTransform());
+            if (AttachPlayerBodyField?.GetValue(attach) == null)
+                AttachPlayerBodyField?.SetValue(attach, playerBody);
+            if (AttachPlayerCtrlField?.GetValue(attach) == null)
+                AttachPlayerCtrlField?.SetValue(attach, Locator.GetPlayerController());
+            if (AttachFpsCamField?.GetValue(attach) == null)
+                AttachFpsCamField?.SetValue(attach, Locator.GetPlayerCameraController());
+
+            if (warpInsideCabin || !PlayerState.IsInsideShip())
+            {
+                attach.transform.localPosition = new Vector3(0f, 0.85f, -1.25f);
+                attach.transform.localRotation = Quaternion.identity;
+
+                playerBody.SetPosition(attach.transform.position);
+                playerBody.SetRotation(shipTf.rotation);
+                playerBody.SetVelocity(shipBody.GetPointVelocity(attach.transform.position));
+                Physics.SyncTransforms();
+
+                typeof(PlayerState).GetField("_insideShip", BindingFlags.NonPublic | BindingFlags.Static)?.SetValue(null, true);
+            }
+            else
+            {
+                // Buckle directly at the spot on the ship floor where the player is standing
+                attach.transform.position = playerBody.GetPosition();
+                attach.transform.rotation = shipTf.rotation;
+            }
+
+            attach.AttachPlayer();
+            _isBuckledToShip = true;
+            return true;
+        }
+
+        public static void ApplySharedShipState(ShipStatePacket pkt)
+        {
+            if (pkt == null || PlayerState.AtFlightConsole())
+                return;
+
+            _remoteShipPacket = pkt;
+            _lastRemoteShipTime = Time.unscaledTime;
+        }
+
+        public static void UpdateSharedShip(float dt)
+        {
+            if (_isBuckledToShip && !PlayerState.IsAttached())
+                _isBuckledToShip = false;
+
+            if (!IsRemotePlayerPilotingShip || _remoteShipPacket == null || PlayerState.AtFlightConsole())
+                return;
+
+            OWRigidbody? shipBody = Locator.GetShipBody();
+            if (shipBody == null)
+                return;
+
+            AstroObject? refBody = AstroSyncHelper.ResolveReference(_remoteShipPacket.RefBodyId);
+            if (refBody == null)
+                return;
+
+            Vector3 lp = new Vector3(_remoteShipPacket.Position.X, _remoteShipPacket.Position.Y, _remoteShipPacket.Position.Z);
+            Quaternion lr = new Quaternion(_remoteShipPacket.Rotation.X, _remoteShipPacket.Rotation.Y, _remoteShipPacket.Rotation.Z, _remoteShipPacket.Rotation.W);
+            if (lr.x == 0f && lr.y == 0f && lr.z == 0f && lr.w == 0f)
+                lr = Quaternion.identity;
+            Vector3 lv = new Vector3(_remoteShipPacket.Velocity.X, _remoteShipPacket.Velocity.Y, _remoteShipPacket.Velocity.Z);
+
+            if (!AstroSyncHelper.TryToWorld(_remoteShipPacket.RefBodyId, lp, lr, out Vector3 worldPos, out Quaternion worldRot))
+                return;
+
+            Vector3 worldVel = AstroSyncHelper.ToWorldVelocity(refBody, lv);
+            float age = Mathf.Clamp(Time.unscaledTime - _lastRemoteShipTime, 0f, 0.12f);
+            Vector3 targetPos = worldPos + worldVel * age;
+
+            float distSq = (targetPos - shipBody.GetPosition()).sqrMagnitude;
+            float lerpT = Mathf.Clamp01(dt * 16f);
+            Vector3 nextPos = distSq > 225f ? targetPos : Vector3.Lerp(shipBody.GetPosition(), targetPos, lerpT);
+            Quaternion nextRot = distSq > 225f ? worldRot : Quaternion.Slerp(shipBody.GetRotation(), worldRot, lerpT);
+
+            OWRigidbody? playerBody = Locator.GetPlayerBody();
+            bool carryUnattachedPlayer = playerBody != null && !PlayerState.IsAttached() &&
+                (PlayerState.IsInsideShip() || (playerBody.GetPosition() - shipBody.GetPosition()).sqrMagnitude < 100f);
+
+            Vector3 relPos = Vector3.zero;
+            Quaternion relRot = Quaternion.identity;
+            Vector3 relVel = Vector3.zero;
+            if (carryUnattachedPlayer && playerBody != null)
+            {
+                relPos = shipBody.transform.InverseTransformPoint(playerBody.GetPosition());
+                relRot = Quaternion.Inverse(shipBody.transform.rotation) * playerBody.GetRotation();
+                relVel = shipBody.transform.InverseTransformDirection(playerBody.GetVelocity() - shipBody.GetVelocity());
+            }
+
+            if (shipBody.IsSuspended())
+                shipBody.Unsuspend();
+
+            shipBody.SetPosition(nextPos);
+            shipBody.SetRotation(nextRot);
+            shipBody.SetVelocity(worldVel);
+            Physics.SyncTransforms();
+
+            if (carryUnattachedPlayer && playerBody != null)
+            {
+                playerBody.SetPosition(shipBody.transform.TransformPoint(relPos));
+                playerBody.SetRotation(shipBody.transform.rotation * relRot);
+                playerBody.SetVelocity(worldVel + shipBody.transform.TransformDirection(relVel));
+                Physics.SyncTransforms();
             }
         }
 
@@ -188,7 +445,82 @@ namespace OWDirectMP.Mod
                     _dreamProjectors[GetTransformPath(proj.transform)] = proj;
             }
 
+            foreach (var dp in Resources.FindObjectsOfTypeAll<DreamObjectProjection>())
+            {
+                if (dp != null && dp.gameObject.scene.IsValid())
+                    _dreamProjections[GetTransformPath(dp.transform)] = dp;
+            }
+
+            foreach (var tp in Resources.FindObjectsOfTypeAll<DreamTorchRealityProjector>())
+            {
+                if (tp != null && tp.gameObject.scene.IsValid())
+                    _torchProjectors[GetTransformPath(tp.transform)] = tp;
+            }
+
+            foreach (var dock in Resources.FindObjectsOfTypeAll<RaftDock>())
+            {
+                if (dock != null && dock.gameObject.scene.IsValid())
+                    _raftDocks[GetTransformPath(dock.transform)] = dock;
+            }
+
+            foreach (var hatch in Resources.FindObjectsOfTypeAll<HatchController>())
+            {
+                if (hatch != null && hatch.gameObject.scene.IsValid())
+                    _shipHatches[GetTransformPath(hatch.transform)] = hatch;
+            }
+
+            foreach (var tb in Resources.FindObjectsOfTypeAll<ShipTractorBeamSwitch>())
+            {
+                if (tb != null && tb.gameObject.scene.IsValid())
+                    _tractorBeams[GetTransformPath(tb.transform)] = tb;
+            }
+
+            foreach (var ge in Resources.FindObjectsOfTypeAll<AbstractGhostElevatorInterface>())
+            {
+                if (ge != null && ge.gameObject.scene.IsValid())
+                    _ghostElevators[GetTransformPath(ge.transform)] = ge;
+            }
+
+            foreach (var pe in Resources.FindObjectsOfTypeAll<PrisonCellElevator>())
+            {
+                if (pe != null && pe.gameObject.scene.IsValid())
+                    _prisonElevators[GetTransformPath(pe.transform)] = pe;
+            }
+
+            foreach (var ws in Resources.FindObjectsOfTypeAll<WineCellarSwitch>())
+            {
+                if (ws != null && ws.gameObject.scene.IsValid())
+                    _wineSwitches[GetTransformPath(ws.transform)] = ws;
+            }
+
             _cachesBuilt = true;
+            ReapplyKnownStates();
+        }
+
+        private static void RecordWorldState(WorldObjectStatePacket pkt)
+        {
+            if (pkt == null || string.IsNullOrEmpty(pkt.ObjectPath))
+                return;
+            // Do not replay transient carrier triggers across reloads
+            if (pkt.Kind == WorldObjectKind.RaftCarrier || pkt.Kind == WorldObjectKind.RaftDock)
+                return;
+            _knownWorldStates[$"{(byte)pkt.Kind}:{pkt.ObjectPath}"] = pkt;
+        }
+
+        private static void ReapplyKnownStates()
+        {
+            if (_knownWorldStates.Count == 0 && _knownSocketStates.Count == 0)
+                return;
+
+            foreach (var pkt in _knownWorldStates.Values)
+            {
+                ApplyWorldObjectState(pkt);
+            }
+
+            foreach (var sock in _knownSocketStates.Values)
+            {
+                ApplyItemSocketSync(sock);
+            }
         }
 
         public static void ClearCaches()
@@ -224,10 +556,20 @@ namespace OWDirectMP.Mod
             _items.Clear();
             _rafts.Clear();
             _raftCarriers.Clear();
+            _raftDocks.Clear();
             _ghostAirlocks.Clear();
             _pictureFrames.Clear();
             _lightCodeDoors.Clear();
             _dreamProjectors.Clear();
+            _dreamProjections.Clear();
+            _torchProjectors.Clear();
+            _shipHatches.Clear();
+            _tractorBeams.Clear();
+            _ghostElevators.Clear();
+            _prisonElevators.Clear();
+            _wineSwitches.Clear();
+            _sharedShipAttachPoint = null;
+            _isBuckledToShip = false;
             _cachesBuilt = false;
         }
 
@@ -331,6 +673,8 @@ namespace OWDirectMP.Mod
             if (obj == null || string.IsNullOrEmpty(obj.ObjectPath))
                 return;
 
+            RecordWorldState(obj);
+
             if (!_cachesBuilt)
                 RebuildWorldCaches();
 
@@ -352,15 +696,40 @@ namespace OWDirectMP.Mod
                         else if (_ghostAirlocks.TryGetValue(obj.ObjectPath, out GhostAirlock? airlock) && airlock != null)
                         {
                             if (obj.Immediate && GhostAirlockSetOpenImmediate != null)
+                            {
                                 GhostAirlockSetOpenImmediate.Invoke(airlock, new object[] { obj.StateValue == 1 });
+                            }
+                            else if (obj.StateValue == 2)
+                            {
+                                GhostAirlockOnRotate?.Invoke(airlock, null);
+                            }
                             else if (obj.StateValue == 1)
+                            {
+                                var outerDoor = GhostAirlockOuterDoorField?.GetValue(airlock) as RotatingDoor;
+                                if (outerDoor != null && outerDoor.IsOpen())
+                                    outerDoor.Close();
                                 GhostAirlockOnOpen?.Invoke(airlock, null);
+                                if (GhostAirlockInterfaceField?.GetValue(airlock) is AirlockInterface iface)
+                                    iface.SetStartingPosition(true);
+                            }
                             else
+                            {
+                                var innerDoor = GhostAirlockInnerDoorField?.GetValue(airlock) as RotatingDoor;
+                                if (innerDoor != null && innerDoor.IsOpen())
+                                    innerDoor.Close();
                                 GhostAirlockOnClose?.Invoke(airlock, null);
+                                if (GhostAirlockInterfaceField?.GetValue(airlock) is AirlockInterface iface)
+                                    iface.SetStartingPosition(false);
+                            }
                         }
                         else if (_pictureFrames.TryGetValue(obj.ObjectPath, out PictureFrameDoorInterface? pf) && pf != null)
                         {
-                            PictureFrameToggle?.Invoke(pf, null);
+                            bool shouldOpen = obj.StateValue == 1;
+                            var pfDoor = PictureFrameDoorField?.GetValue(pf) as RotatingDoor;
+                            if (pfDoor == null || pfDoor.IsOpen() != shouldOpen)
+                                PictureFrameToggle?.Invoke(pf, null);
+                            else
+                                PictureFrameUpdatePrompt?.Invoke(pf, null);
                         }
                         else if (_lightCodeDoors.TryGetValue(obj.ObjectPath, out LightCodeDoor? lcd) && lcd != null)
                         {
@@ -368,7 +737,12 @@ namespace OWDirectMP.Mod
                         }
                         else if (_ghostDoors.TryGetValue(obj.ObjectPath, out AbstractGhostDoorInterface? ghostDoor) && ghostDoor != null)
                         {
-                            ghostDoor.SetStartingPosition(obj.StateValue == 1);
+                            bool shouldOpen = obj.StateValue == 1;
+                            ghostDoor.SetStartingPosition(shouldOpen);
+                            if (shouldOpen)
+                                GhostDoorCallOpen?.Invoke(ghostDoor, null);
+                            else
+                                GhostDoorCallClose?.Invoke(ghostDoor, null);
                         }
                         break;
 
@@ -410,24 +784,62 @@ namespace OWDirectMP.Mod
                     case WorldObjectKind.GhostDoor:
                         if (_ghostDoors.TryGetValue(obj.ObjectPath, out AbstractGhostDoorInterface? gd) && gd != null)
                         {
-                            gd.SetStartingPosition(obj.StateValue == 1);
+                            bool shouldOpen = obj.StateValue == 1;
+                            gd.SetStartingPosition(shouldOpen);
+                            if (shouldOpen)
+                                GhostDoorCallOpen?.Invoke(gd, null);
+                            else
+                                GhostDoorCallClose?.Invoke(gd, null);
                         }
                         break;
 
                     case WorldObjectKind.RaftCarrier:
                         if (_raftCarriers.TryGetValue(obj.ObjectPath, out RaftCarrier? carrier) && carrier != null)
                         {
-                            GameObject? targetObj = null;
+                            RaftController? raft = null;
                             if (!string.IsNullOrEmpty(obj.TargetPath))
+                                _rafts.TryGetValue(obj.TargetPath, out raft);
+
+                            if (raft != null)
                             {
-                                if (_rafts.TryGetValue(obj.TargetPath, out RaftController? r) && r != null)
-                                    targetObj = r.gameObject;
-                                else
-                                    targetObj = GameObject.Find(obj.TargetPath);
-                            }
-                            if (targetObj != null)
-                            {
-                                typeof(RaftCarrier).GetMethod("OnEntry", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public)?.Invoke(carrier, new object[] { targetObj });
+                                // Stop overwriting raft from network while carrier crane lifts it
+                                _remoteRaftStates.Remove(obj.TargetPath);
+
+                                GameObject detectorObj = FindRaftDetectorObject(raft);
+
+                                // If raft hasn't entered the carrier beam locally yet, align it (carrying local player safely)
+                                OWRigidbody? raftBody = raft.GetBody();
+                                if (raftBody != null)
+                                {
+                                    Vector3 toCarrier = carrier.transform.position - raftBody.GetPosition();
+                                    Vector3 horiz = Vector3.ProjectOnPlane(toCarrier, raft.transform.up);
+                                    if (horiz.sqrMagnitude > 6.25f && horiz.sqrMagnitude < 400f)
+                                    {
+                                        OWRigidbody? playerBody = Locator.GetPlayerBody();
+                                        bool playerOnRaft = playerBody != null && !PlayerState.IsAttached() &&
+                                            (raft.IsPlayerRiding(false) || (playerBody.GetPosition() - raftBody.GetPosition()).sqrMagnitude < 20f);
+
+                                        Vector3 relPos = Vector3.zero;
+                                        Quaternion relRot = Quaternion.identity;
+                                        if (playerOnRaft && playerBody != null)
+                                        {
+                                            relPos = raft.transform.InverseTransformPoint(playerBody.GetPosition());
+                                            relRot = Quaternion.Inverse(raft.transform.rotation) * playerBody.GetRotation();
+                                        }
+
+                                        raftBody.SetPosition(raftBody.GetPosition() + horiz * 0.85f);
+                                        Physics.SyncTransforms();
+
+                                        if (playerOnRaft && playerBody != null)
+                                        {
+                                            playerBody.SetPosition(raft.transform.TransformPoint(relPos));
+                                            playerBody.SetRotation(raft.transform.rotation * relRot);
+                                            Physics.SyncTransforms();
+                                        }
+                                    }
+                                }
+
+                                RaftCarrierOnEntryMethod?.Invoke(carrier, new object[] { detectorObj });
                             }
                         }
                         break;
@@ -442,14 +854,103 @@ namespace OWDirectMP.Mod
                             }
                         }
                         break;
+
+                    case WorldObjectKind.DreamProjection:
+                        if (_dreamProjections.TryGetValue(obj.ObjectPath, out DreamObjectProjection? dp) && dp != null)
+                        {
+                            bool shouldBeVisible = obj.StateValue == 1;
+                            if (dp.IsVisible() != shouldBeVisible)
+                            {
+                                if (obj.Immediate)
+                                    dp.SetVisibleImmediate(shouldBeVisible, true);
+                                else
+                                    dp.SetVisible(shouldBeVisible);
+                            }
+                        }
+                        break;
+
+                    case WorldObjectKind.TorchProjector:
+                        if (_torchProjectors.TryGetValue(obj.ObjectPath, out DreamTorchRealityProjector? tp) && tp != null)
+                        {
+                            if (obj.StateValue == 1)
+                                TorchOnDetectLight?.Invoke(tp, null);
+                            else
+                                TorchOnDetectDarkness?.Invoke(tp, null);
+                        }
+                        break;
+
+                    case WorldObjectKind.RaftDock:
+                        if (_raftDocks.TryGetValue(obj.ObjectPath, out RaftDock? dock) && dock != null)
+                        {
+                            RaftDockOnPressInteractMethod?.Invoke(dock, null);
+                        }
+                        break;
+
+                    case WorldObjectKind.ShipHatch:
+                        if (_shipHatches.TryGetValue(obj.ObjectPath, out HatchController? hatch) && hatch != null)
+                        {
+                            if (obj.StateValue == 1)
+                                HatchOpenMethod?.Invoke(hatch, null);
+                            else
+                                HatchCloseMethod?.Invoke(hatch, null);
+                        }
+                        break;
+
+                    case WorldObjectKind.ShipTractorBeam:
+                        if (_tractorBeams.TryGetValue(obj.ObjectPath, out ShipTractorBeamSwitch? tb) && tb != null)
+                        {
+                            if (obj.StateValue == 1)
+                                tb.ActivateTractorBeam();
+                            else
+                                tb.DeactivateTractorBeam();
+                        }
+                        break;
+
+                    case WorldObjectKind.GhostElevator:
+                        if (_ghostElevators.TryGetValue(obj.ObjectPath, out AbstractGhostElevatorInterface? ge) && ge != null)
+                        {
+                            if (obj.StateValue == 1)
+                                GhostElevCallUp?.Invoke(ge, null);
+                            else if (obj.StateValue == 0)
+                                GhostElevCallDown?.Invoke(ge, null);
+                            else
+                                GhostElevCallActivate?.Invoke(ge, null);
+                        }
+                        break;
+
+                    case WorldObjectKind.PrisonCellElevator:
+                        if (_prisonElevators.TryGetValue(obj.ObjectPath, out PrisonCellElevator? pe) && pe != null)
+                        {
+                            PrisonElevCallToFloor?.Invoke(pe, new object[] { obj.StateValue });
+                        }
+                        break;
+
+                    case WorldObjectKind.WineCellarSwitch:
+                        if (_wineSwitches.TryGetValue(obj.ObjectPath, out WineCellarSwitch? ws) && ws != null)
+                        {
+                            WineSwitchOnPressInteract?.Invoke(ws, null);
+                        }
+                        break;
                 }
             });
+        }
+
+        private static GameObject FindRaftDetectorObject(RaftController raft)
+        {
+            foreach (var tf in raft.GetComponentsInChildren<Transform>(true))
+            {
+                if (tf != null && tf.gameObject.CompareTag("RaftDetector"))
+                    return tf.gameObject;
+            }
+            return raft.gameObject;
         }
 
         public static void ApplyItemSocketSync(ItemSocketSyncPacket sync)
         {
             if (sync == null || string.IsNullOrEmpty(sync.SocketPath))
                 return;
+
+            _knownSocketStates[sync.SocketPath] = sync;
 
             if (!_cachesBuilt)
                 RebuildWorldCaches();
@@ -479,6 +980,38 @@ namespace OWDirectMP.Mod
             });
         }
 
+        public static bool IsLocalPlayerActivelyDrivingRaft(RaftController raft, string raftPath)
+        {
+            if (raft == null || !raft.IsPlayerRiding(false))
+                return false;
+
+            if (_remoteRaftStates.TryGetValue(raftPath, out var st) && (Time.unscaledTime - st.LastReceiveTime < 0.45f))
+            {
+                // Passive passengers standing on a remotely driven raft must NOT send competing RaftSyncPackets.
+                // Only take over authority if the local player is actively illuminating a LightSensor on the raft.
+                var sensors = RaftLightSensorsField?.GetValue(raft) as LightSensor[];
+                if (sensors != null)
+                {
+                    bool flashOn = PlayerState.IsFlashlightOn();
+                    var heldLantern = Locator.GetPlayerTransform()?.GetComponentInChildren<DreamLanternController>(false);
+                    for (int i = 0; i < sensors.Length; i++)
+                    {
+                        var sensor = sensors[i];
+                        if (sensor == null || !sensor.IsIlluminated())
+                            continue;
+
+                        if (heldLantern != null && sensor.IsIlluminatedByLantern(heldLantern))
+                            return true;
+                        if (flashOn)
+                            return true;
+                    }
+                }
+                return false;
+            }
+
+            return true;
+        }
+
         public static void ApplyRaftSync(RaftSyncPacket sync)
         {
             if (sync == null || string.IsNullOrEmpty(sync.RaftPath))
@@ -487,59 +1020,135 @@ namespace OWDirectMP.Mod
             if (!_cachesBuilt)
                 RebuildWorldCaches();
 
-            if (_rafts.TryGetValue(sync.RaftPath, out RaftController? raft) && raft != null)
+            if (!_remoteRaftStates.TryGetValue(sync.RaftPath, out var state))
             {
-                // Disable local river forces so local simulation does not fight remote updates
+                state = new RemoteRaftState();
+                _remoteRaftStates[sync.RaftPath] = state;
+            }
+
+            state.Packet = sync;
+            state.LastReceiveTime = Time.unscaledTime;
+        }
+
+        public static void UpdateRemoteRafts(float dt)
+        {
+            if (_remoteRaftStates.Count == 0 || !_cachesBuilt)
+                return;
+
+            OWRigidbody? playerBody = Locator.GetPlayerBody();
+            PlayerCharacterController? pcc = Locator.GetPlayerController();
+
+            foreach (var kvp in _remoteRaftStates)
+            {
+                if (!_rafts.TryGetValue(kvp.Key, out RaftController? raft) || raft == null)
+                    continue;
+
+                var state = kvp.Value;
                 var forceApplier = raft.GetComponent<ForceApplier>();
-                if (forceApplier != null && forceApplier.GetApplyForces())
+
+                if (Time.unscaledTime - state.LastReceiveTime > 0.6f)
                 {
-                    forceApplier.SetApplyForces(false);
+                    if (state.ForcesDisabled)
+                    {
+                        if (forceApplier != null)
+                        {
+                            forceApplier.SetApplyForces(true);
+                            forceApplier.SetApplyFluids(true);
+                        }
+                        state.ForcesDisabled = false;
+                    }
+                    continue;
                 }
 
-                // If local player is driving this raft, do not overwrite from remote
-                if (raft.IsPlayerRiding(false))
-                    return;
+                // Do not override while RaftCarrier/DamRaftLift crane is moving this raft
+                bool movingToTarget = RaftMovingToTargetField != null && (bool)RaftMovingToTargetField.GetValue(raft);
+                if (movingToTarget)
+                    continue;
 
-                var body = raft.GetBody();
-                if (body != null)
+                // If local player actively took over the light controls, let local physics drive
+                if (IsLocalPlayerActivelyDrivingRaft(raft, kvp.Key))
                 {
-                    var refBody = AstroSyncHelper.ResolveReference(sync.RefBodyId);
-                    if (refBody != null)
+                    if (state.ForcesDisabled)
                     {
-                        Vector3 lp = new Vector3(sync.Position.X, sync.Position.Y, sync.Position.Z);
-                        Quaternion lr = new Quaternion(sync.Rotation.X, sync.Rotation.Y, sync.Rotation.Z, sync.Rotation.W);
-                        Vector3 lv = new Vector3(sync.Velocity.X, sync.Velocity.Y, sync.Velocity.Z);
-
-                        if (AstroSyncHelper.TryToWorld(sync.RefBodyId, lp, lr, out Vector3 worldPos, out Quaternion worldRot))
+                        if (forceApplier != null)
                         {
-                            Vector3 worldVel = AstroSyncHelper.ToWorldVelocity(refBody, lv);
-
-                            // Check if local player is standing/riding on this raft
-                            OWRigidbody? playerBody = Locator.GetPlayerBody();
-                            var pcc = Locator.GetPlayerTransform()?.GetComponent<PlayerCharacterController>();
-                            bool playerOnRaft = playerBody != null &&
-                                ((pcc != null && pcc.GetGroundBody() == body) || (playerBody.GetPosition() - body.GetPosition()).sqrMagnitude < 25f);
-
-                            Vector3 relPos = Vector3.zero;
-                            Quaternion relRot = Quaternion.identity;
-                            if (playerOnRaft && playerBody != null)
-                            {
-                                relPos = raft.transform.InverseTransformPoint(playerBody.GetPosition());
-                                relRot = Quaternion.Inverse(raft.transform.rotation) * playerBody.GetRotation();
-                            }
-
-                            body.WarpToPositionRotation(worldPos, worldRot);
-                            body.SetVelocity(worldVel);
-
-                            // Re-anchor player at relative deck offset in the same frame to prevent ground detachment
-                            if (playerOnRaft && playerBody != null)
-                            {
-                                playerBody.WarpToPositionRotation(raft.transform.TransformPoint(relPos), raft.transform.rotation * relRot);
-                                playerBody.SetVelocity(worldVel);
-                                Physics.SyncTransforms();
-                            }
+                            forceApplier.SetApplyForces(true);
+                            forceApplier.SetApplyFluids(true);
                         }
+                        state.ForcesDisabled = false;
                     }
+                    continue;
+                }
+
+                OWRigidbody? body = raft.GetBody();
+                if (body == null)
+                    continue;
+
+                if (body.IsSuspended())
+                    RaftUnsuspendMethod?.Invoke(raft, null);
+
+                var refBody = AstroSyncHelper.ResolveReference(state.Packet.RefBodyId);
+                if (refBody == null)
+                    continue;
+
+                Vector3 lp = new Vector3(state.Packet.Position.X, state.Packet.Position.Y, state.Packet.Position.Z);
+                Quaternion lr = new Quaternion(state.Packet.Rotation.X, state.Packet.Rotation.Y, state.Packet.Rotation.Z, state.Packet.Rotation.W);
+                if (lr.x == 0f && lr.y == 0f && lr.z == 0f && lr.w == 0f)
+                    lr = Quaternion.identity;
+                Vector3 lv = new Vector3(state.Packet.Velocity.X, state.Packet.Velocity.Y, state.Packet.Velocity.Z);
+
+                if (!AstroSyncHelper.TryToWorld(state.Packet.RefBodyId, lp, lr, out Vector3 worldPos, out Quaternion worldRot))
+                    continue;
+
+                Vector3 worldVel = AstroSyncHelper.ToWorldVelocity(refBody, lv);
+                float age = Mathf.Clamp(Time.unscaledTime - state.LastReceiveTime, 0f, 0.10f);
+                Vector3 targetPos = worldPos + worldVel * age;
+
+                if (raft.IsDockingOrDocked() && (targetPos - body.GetPosition()).sqrMagnitude > 1.2f)
+                    raft.Undock();
+
+                if (forceApplier != null)
+                {
+                    if (forceApplier.GetApplyForces())
+                        forceApplier.SetApplyForces(false);
+                    if (forceApplier.GetApplyFluids())
+                        forceApplier.SetApplyFluids(false);
+                    state.ForcesDisabled = true;
+                }
+
+                float distSq = (targetPos - body.GetPosition()).sqrMagnitude;
+                float lerpT = Mathf.Clamp01(dt * 15f);
+                Vector3 nextPos = distSq > 100f ? targetPos : Vector3.Lerp(body.GetPosition(), targetPos, lerpT);
+                Quaternion nextRot = distSq > 100f ? worldRot : Quaternion.Slerp(body.GetRotation(), worldRot, lerpT);
+
+                bool playerOnRaft = false;
+                Vector3 relPos = Vector3.zero;
+                Quaternion relRot = Quaternion.identity;
+                if (playerBody != null && !PlayerState.IsAttached())
+                {
+                    Vector3 localPlayerOffset = raft.transform.InverseTransformPoint(playerBody.GetPosition());
+                    playerOnRaft = raft.IsPlayerRiding(false) ||
+                        (pcc != null && pcc.GetGroundBody() == body) ||
+                        (Mathf.Abs(localPlayerOffset.x) < 4.2f && Mathf.Abs(localPlayerOffset.z) < 4.2f && localPlayerOffset.y > -1.0f && localPlayerOffset.y < 3.5f);
+
+                    if (playerOnRaft)
+                    {
+                        relPos = localPlayerOffset;
+                        relRot = Quaternion.Inverse(raft.transform.rotation) * playerBody.GetRotation();
+                    }
+                }
+
+                body.SetPosition(nextPos);
+                body.SetRotation(nextRot);
+                body.SetVelocity(worldVel);
+                Physics.SyncTransforms();
+
+                if (playerOnRaft && playerBody != null)
+                {
+                    playerBody.SetPosition(raft.transform.TransformPoint(relPos));
+                    playerBody.SetRotation(raft.transform.rotation * relRot);
+                    playerBody.SetVelocity(worldVel);
+                    Physics.SyncTransforms();
                 }
             }
         }
@@ -564,7 +1173,7 @@ namespace OWDirectMP.Mod
             if (orb == null)
                 return;
 
-            OnLocalWorldObjectChanged?.Invoke(new WorldObjectStatePacket
+            EmitWorldChange(new WorldObjectStatePacket
             {
                 Kind = WorldObjectKind.NomaiSlot,
                 ObjectPath = GetTransformPath(slot.transform),
@@ -579,7 +1188,7 @@ namespace OWDirectMP.Mod
             if (SuppressNetworkSend || slot == null || !slot.gameObject.scene.IsValid())
                 return;
 
-            OnLocalWorldObjectChanged?.Invoke(new WorldObjectStatePacket
+            EmitWorldChange(new WorldObjectStatePacket
             {
                 Kind = WorldObjectKind.NomaiSlot,
                 ObjectPath = GetTransformPath(slot.transform),
@@ -631,11 +1240,17 @@ namespace OWDirectMP.Mod
             }
         }
 
+        private static void EmitWorldChange(WorldObjectStatePacket pkt)
+        {
+            RecordWorldState(pkt);
+            OnLocalWorldObjectChanged?.Invoke(pkt);
+        }
+
         private static void NotifyDoor(AbstractDoor door, int state)
         {
             if (!SuppressNetworkSend && door != null && door.gameObject.scene.IsValid())
             {
-                OnLocalWorldObjectChanged?.Invoke(new WorldObjectStatePacket
+                EmitWorldChange(new WorldObjectStatePacket
                 {
                     Kind = WorldObjectKind.Door,
                     ObjectPath = GetTransformPath(door.transform),
@@ -648,13 +1263,33 @@ namespace OWDirectMP.Mod
         {
             if (!SuppressNetworkSend && comp != null && comp.gameObject.scene.IsValid())
             {
-                OnLocalWorldObjectChanged?.Invoke(new WorldObjectStatePacket
+                EmitWorldChange(new WorldObjectStatePacket
                 {
                     Kind = kind,
                     ObjectPath = GetTransformPath(comp.transform),
                     StateValue = state
                 });
             }
+        }
+
+        private static void NotifyRaftCarrierEntry(RaftCarrier instance, GameObject hitObj)
+        {
+            if (SuppressNetworkSend || instance == null || !instance.gameObject.scene.IsValid())
+                return;
+            if (hitObj == null || !hitObj.CompareTag("RaftDetector"))
+                return;
+
+            RaftController? raft = hitObj.GetComponentInParent<RaftController>();
+            if (raft == null)
+                return;
+
+            EmitWorldChange(new WorldObjectStatePacket
+            {
+                Kind = WorldObjectKind.RaftCarrier,
+                ObjectPath = GetTransformPath(instance.transform),
+                TargetPath = GetTransformPath(raft.transform),
+                StateValue = 1
+            });
         }
 
         [HarmonyPatch(typeof(SlidingDoor), nameof(SlidingDoor.Open))]
@@ -705,10 +1340,34 @@ namespace OWDirectMP.Mod
             private static void Postfix(GhostAirlock __instance) => NotifyObject(__instance, WorldObjectKind.Door, 0);
         }
 
+        [HarmonyPatch(typeof(GhostAirlock), "OnRotate")]
+        private static class GhostAirlockRotatePatch
+        {
+            private static void Postfix(GhostAirlock __instance) => NotifyObject(__instance, WorldObjectKind.Door, 2);
+        }
+
         [HarmonyPatch(typeof(PictureFrameDoorInterface), "ToggleOpenState")]
         private static class PictureFrameDoorPatch
         {
-            private static void Postfix(PictureFrameDoorInterface __instance) => NotifyObject(__instance, WorldObjectKind.Door, 1);
+            private static void Postfix(PictureFrameDoorInterface __instance)
+            {
+                if (SuppressNetworkSend || __instance == null) return;
+                var door = PictureFrameDoorField?.GetValue(__instance) as RotatingDoor;
+                int state = (door != null && door.IsOpen()) ? 1 : 0;
+                NotifyObject(__instance, WorldObjectKind.Door, state);
+            }
+        }
+
+        [HarmonyPatch(typeof(GlitchedCodeDoorInterface), "ToggleOpenState")]
+        private static class GlitchedCodeDoorPatch
+        {
+            private static void Postfix(GlitchedCodeDoorInterface __instance)
+            {
+                if (SuppressNetworkSend || __instance == null) return;
+                var door = PictureFrameDoorField?.GetValue(__instance) as RotatingDoor;
+                int state = (door != null && door.IsOpen()) ? 1 : 0;
+                NotifyObject(__instance, WorldObjectKind.Door, state);
+            }
         }
 
         [HarmonyPatch(typeof(AbstractGhostDoorInterface), "CallOpenEvent")]
@@ -732,89 +1391,145 @@ namespace OWDirectMP.Mod
         [HarmonyPatch(typeof(Campfire), nameof(Campfire.SetState))]
         private static class CampfireSetStatePatch
         {
-            private static void Postfix(Campfire __instance, Campfire.State newState)
-            {
-                if (!SuppressNetworkSend && __instance != null && __instance.gameObject.scene.IsValid())
-                {
-                    OnLocalWorldObjectChanged?.Invoke(new WorldObjectStatePacket
-                    {
-                        Kind = WorldObjectKind.Campfire,
-                        ObjectPath = GetTransformPath(__instance.transform),
-                        StateValue = (int)newState
-                    });
-                }
-            }
+            private static void Postfix(Campfire __instance, Campfire.State newState) =>
+                NotifyObject(__instance, WorldObjectKind.Campfire, (int)newState);
         }
 
         [HarmonyPatch(typeof(CageElevator), "GoToFloor")]
         private static class ElevatorGoToFloorPatch
         {
-            private static void Postfix(CageElevator __instance, int __0)
-            {
-                if (!SuppressNetworkSend && __instance != null && __instance.gameObject.scene.IsValid())
-                {
-                    OnLocalWorldObjectChanged?.Invoke(new WorldObjectStatePacket
-                    {
-                        Kind = WorldObjectKind.Elevator,
-                        ObjectPath = GetTransformPath(__instance.transform),
-                        StateValue = __0
-                    });
-                }
-            }
+            private static void Postfix(CageElevator __instance, int __0) =>
+                NotifyObject(__instance, WorldObjectKind.Elevator, __0);
         }
 
         [HarmonyPatch(typeof(DreamCandle), nameof(DreamCandle.SetLit), new Type[] { typeof(bool), typeof(bool), typeof(bool) })]
         private static class DreamCandleSetLitPatch
         {
-            private static void Postfix(DreamCandle __instance, bool lit)
-            {
-                if (!SuppressNetworkSend && __instance != null && __instance.gameObject.scene.IsValid())
-                {
-                    OnLocalWorldObjectChanged?.Invoke(new WorldObjectStatePacket
-                    {
-                        Kind = WorldObjectKind.DreamCandle,
-                        ObjectPath = GetTransformPath(__instance.transform),
-                        StateValue = lit ? 1 : 0
-                    });
-                }
-            }
+            private static void Postfix(DreamCandle __instance, bool lit) =>
+                NotifyObject(__instance, WorldObjectKind.DreamCandle, lit ? 1 : 0);
         }
 
         [HarmonyPatch(typeof(DreamObjectProjector), nameof(DreamObjectProjector.SetLit))]
         private static class DreamObjectProjectorSetLitPatch
         {
-            private static void Postfix(DreamObjectProjector __instance, bool lit)
-            {
-                if (!SuppressNetworkSend && __instance != null && __instance.gameObject.scene.IsValid())
-                {
-                    OnLocalWorldObjectChanged?.Invoke(new WorldObjectStatePacket
-                    {
-                        Kind = WorldObjectKind.DreamObjectProjector,
-                        ObjectPath = GetTransformPath(__instance.transform),
-                        StateValue = lit ? 1 : 0
-                    });
-                }
-            }
+            private static void Postfix(DreamObjectProjector __instance, bool lit) =>
+                NotifyObject(__instance, WorldObjectKind.DreamObjectProjector, lit ? 1 : 0);
+        }
+
+        [HarmonyPatch(typeof(DreamRaftProjector), nameof(DreamRaftProjector.SetLit))]
+        private static class DreamRaftProjectorSetLitPatch
+        {
+            private static void Postfix(DreamRaftProjector __instance, bool lit) =>
+                NotifyObject(__instance, WorldObjectKind.DreamObjectProjector, lit ? 1 : 0);
+        }
+
+        [HarmonyPatch(typeof(DreamObjectProjection), nameof(DreamObjectProjection.SetVisible))]
+        private static class DreamObjectProjectionSetVisiblePatch
+        {
+            private static void Postfix(DreamObjectProjection __instance, bool visible) =>
+                NotifyObject(__instance, WorldObjectKind.DreamProjection, visible ? 1 : 0);
+        }
+
+        [HarmonyPatch(typeof(DreamTorchRealityProjector), "OnDetectLight")]
+        private static class TorchProjectorLightPatch
+        {
+            private static void Postfix(DreamTorchRealityProjector __instance) =>
+                NotifyObject(__instance, WorldObjectKind.TorchProjector, 1);
+        }
+
+        [HarmonyPatch(typeof(DreamTorchRealityProjector), "OnDetectDarkness")]
+        private static class TorchProjectorDarknessPatch
+        {
+            private static void Postfix(DreamTorchRealityProjector __instance) =>
+                NotifyObject(__instance, WorldObjectKind.TorchProjector, 0);
         }
 
         [HarmonyPatch(typeof(RaftCarrier), "OnEntry")]
         private static class RaftCarrierOnEntryPatch
         {
-            private static void Postfix(RaftCarrier __instance, GameObject hitObj)
-            {
-                if (!SuppressNetworkSend && __instance != null && __instance.gameObject.scene.IsValid())
-                {
-                    var raftTf = hitObj != null ? hitObj.transform : null;
-                    string raftPath = raftTf != null ? GetTransformPath(raftTf) : string.Empty;
-                    OnLocalWorldObjectChanged?.Invoke(new WorldObjectStatePacket
-                    {
-                        Kind = WorldObjectKind.RaftCarrier,
-                        ObjectPath = GetTransformPath(__instance.transform),
-                        TargetPath = raftPath,
-                        StateValue = 1
-                    });
-                }
-            }
+            private static void Postfix(RaftCarrier __instance, GameObject hitObj) => NotifyRaftCarrierEntry(__instance, hitObj);
+        }
+
+        [HarmonyPatch(typeof(RaftDock), "OnEntry")]
+        private static class RaftDockOnEntryPatch
+        {
+            private static void Postfix(RaftDock __instance, GameObject hitObj) => NotifyRaftCarrierEntry(__instance, hitObj);
+        }
+
+        [HarmonyPatch(typeof(DamRaftLift), "OnEntry")]
+        private static class DamRaftLiftOnEntryPatch
+        {
+            private static void Postfix(DamRaftLift __instance, GameObject hitObj) => NotifyRaftCarrierEntry(__instance, hitObj);
+        }
+
+        [HarmonyPatch(typeof(RaftDock), "OnPressInteract")]
+        private static class RaftDockPressInteractPatch
+        {
+            private static void Postfix(RaftDock __instance) =>
+                NotifyObject(__instance, WorldObjectKind.RaftDock, 1);
+        }
+
+        [HarmonyPatch(typeof(HatchController), "OpenHatch")]
+        private static class HatchOpenPatch
+        {
+            private static void Postfix(HatchController __instance) =>
+                NotifyObject(__instance, WorldObjectKind.ShipHatch, 1);
+        }
+
+        [HarmonyPatch(typeof(HatchController), "CloseHatch")]
+        private static class HatchClosePatch
+        {
+            private static void Postfix(HatchController __instance) =>
+                NotifyObject(__instance, WorldObjectKind.ShipHatch, 0);
+        }
+
+        [HarmonyPatch(typeof(ShipTractorBeamSwitch), nameof(ShipTractorBeamSwitch.ActivateTractorBeam))]
+        private static class TractorBeamActivatePatch
+        {
+            private static void Postfix(ShipTractorBeamSwitch __instance) =>
+                NotifyObject(__instance, WorldObjectKind.ShipTractorBeam, 1);
+        }
+
+        [HarmonyPatch(typeof(ShipTractorBeamSwitch), nameof(ShipTractorBeamSwitch.DeactivateTractorBeam))]
+        private static class TractorBeamDeactivatePatch
+        {
+            private static void Postfix(ShipTractorBeamSwitch __instance) =>
+                NotifyObject(__instance, WorldObjectKind.ShipTractorBeam, 0);
+        }
+
+        [HarmonyPatch(typeof(AbstractGhostElevatorInterface), "CallOnUpEvent")]
+        private static class GhostElevUpPatch
+        {
+            private static void Postfix(AbstractGhostElevatorInterface __instance) =>
+                NotifyObject(__instance, WorldObjectKind.GhostElevator, 1);
+        }
+
+        [HarmonyPatch(typeof(AbstractGhostElevatorInterface), "CallOnDownEvent")]
+        private static class GhostElevDownPatch
+        {
+            private static void Postfix(AbstractGhostElevatorInterface __instance) =>
+                NotifyObject(__instance, WorldObjectKind.GhostElevator, 0);
+        }
+
+        [HarmonyPatch(typeof(AbstractGhostElevatorInterface), "CallOnActivateEvent")]
+        private static class GhostElevActivatePatch
+        {
+            private static void Postfix(AbstractGhostElevatorInterface __instance) =>
+                NotifyObject(__instance, WorldObjectKind.GhostElevator, 2);
+        }
+
+        [HarmonyPatch(typeof(PrisonCellElevator), "CallElevatorToFloor")]
+        private static class PrisonCellElevPatch
+        {
+            private static void Postfix(PrisonCellElevator __instance, int floorIndex) =>
+                NotifyObject(__instance, WorldObjectKind.PrisonCellElevator, floorIndex);
+        }
+
+        [HarmonyPatch(typeof(WineCellarSwitch), "OnPressInteract")]
+        private static class WineCellarSwitchPatch
+        {
+            private static void Postfix(WineCellarSwitch __instance) =>
+                NotifyObject(__instance, WorldObjectKind.WineCellarSwitch, 1);
         }
 
         [HarmonyPatch(typeof(OWItemSocket), nameof(OWItemSocket.PlaceIntoSocket))]
@@ -824,12 +1539,14 @@ namespace OWDirectMP.Mod
             {
                 if (!SuppressNetworkSend && __result && __instance != null && item != null && __instance.gameObject.scene.IsValid())
                 {
-                    OnLocalItemSocketChanged?.Invoke(new ItemSocketSyncPacket
+                    var pkt = new ItemSocketSyncPacket
                     {
                         SocketPath = GetTransformPath(__instance.transform),
                         ItemPath = GetTransformPath(item.transform),
                         IsSocketed = true
-                    });
+                    };
+                    _knownSocketStates[pkt.SocketPath] = pkt;
+                    OnLocalItemSocketChanged?.Invoke(pkt);
                 }
             }
         }
@@ -841,12 +1558,14 @@ namespace OWDirectMP.Mod
             {
                 if (!SuppressNetworkSend && __result != null && __instance != null && __instance.gameObject.scene.IsValid())
                 {
-                    OnLocalItemSocketChanged?.Invoke(new ItemSocketSyncPacket
+                    var pkt = new ItemSocketSyncPacket
                     {
                         SocketPath = GetTransformPath(__instance.transform),
                         ItemPath = GetTransformPath(__result.transform),
                         IsSocketed = false
-                    });
+                    };
+                    _knownSocketStates[pkt.SocketPath] = pkt;
+                    OnLocalItemSocketChanged?.Invoke(pkt);
                 }
             }
         }
@@ -856,6 +1575,7 @@ namespace OWDirectMP.Mod
         {
             private static void Postfix()
             {
+                ClearLoopState();
                 if (!SuppressNetworkSend)
                     OnLocalLoopRestarted?.Invoke();
             }

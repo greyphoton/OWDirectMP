@@ -19,10 +19,14 @@ namespace OWDirectMP.Mod
             new Color(0.95f, 0.35f, 0.55f), // Rose
         };
 
-        private readonly List<Material> _fallbackMaterials = new List<Material>();
+        private readonly List<Material> _playerFallbackMaterials = new List<Material>();
+        private readonly List<Material> _shipFallbackMaterials = new List<Material>();
+        private readonly List<Material> _probeFallbackMaterials = new List<Material>();
         private readonly List<Renderer> _playerThrusterRenderers = new List<Renderer>();
         private readonly List<Renderer> _shipThrusterRenderers = new List<Renderer>();
         private readonly Color _accentColor;
+
+        public static bool SuppressRemoteShipProxies { get; set; } = true;
 
         public uint PlayerId { get; }
         public string PlayerName { get; }
@@ -80,6 +84,7 @@ namespace OWDirectMP.Mod
         private Quaternion _probeTargetRot = Quaternion.identity;
 
         public bool IsInShip => (_playerFlags & PlayerStateFlags.InShip) != 0;
+        public bool IsAtFlightConsole => (_playerFlags & PlayerStateFlags.AtFlightConsole) != 0;
         public bool IsDead => (_playerFlags & PlayerStateFlags.IsDead) != 0;
         public GameObject ShipRoot => _shipRoot;
         public Transform PlayerTransform => _playerRoot.transform;
@@ -88,9 +93,9 @@ namespace OWDirectMP.Mod
         public bool IsPassengerOnShip { get; set; }
         public uint HostShipPlayerId { get; set; }
         public Vector3 LocalSeatPos { get; set; }
-        public PlayerAttachPoint? PassengerAttachPoint => _passengerAttachPoint;
+        public Transform? CabinSeatTransform => _cabinSeatTransform;
 
-        private PlayerAttachPoint? _passengerAttachPoint;
+        private Transform? _cabinSeatTransform;
 
         public RemotePlayerProxy(uint playerId, string playerName, Action<string>? log = null)
         {
@@ -127,14 +132,10 @@ namespace OWDirectMP.Mod
 
             BuildShipVisual();
 
-            var seatGo = new GameObject("PassengerAttachPoint");
+            var seatGo = new GameObject("CabinSeatFallback");
             seatGo.transform.SetParent(_shipRoot.transform, false);
-            seatGo.transform.localPosition = new Vector3(0.5f, 0.2f, -0.6f);
-            var attach = seatGo.AddComponent<PlayerAttachPoint>();
-            typeof(PlayerAttachPoint).GetField("_lockPlayerTurning", BindingFlags.NonPublic | BindingFlags.Instance)?.SetValue(attach, false);
-            typeof(PlayerAttachPoint).GetField("_centerCamera", BindingFlags.NonPublic | BindingFlags.Instance)?.SetValue(attach, false);
-            typeof(PlayerAttachPoint).GetField("_matchRotation", BindingFlags.NonPublic | BindingFlags.Instance)?.SetValue(attach, false);
-            _passengerAttachPoint = attach;
+            seatGo.transform.localPosition = new Vector3(0f, 0.85f, -1.25f);
+            _cabinSeatTransform = seatGo.transform;
 
             _shipRoot.SetActive(false);
 
@@ -143,11 +144,11 @@ namespace OWDirectMP.Mod
             Object.DontDestroyOnLoad(_probeRoot);
 
             CreateFallbackPart(PrimitiveType.Sphere, _probeRoot.transform, new Color(0.32f, 0.36f, 0.42f),
-                Vector3.zero, new Vector3(0.45f, 0.45f, 0.45f));
+                Vector3.zero, new Vector3(0.45f, 0.45f, 0.45f), _probeFallbackMaterials);
             CreateFallbackPart(PrimitiveType.Cylinder, _probeRoot.transform, _accentColor,
-                Vector3.zero, new Vector3(0.65f, 0.08f, 0.65f));
+                Vector3.zero, new Vector3(0.65f, 0.08f, 0.65f), _probeFallbackMaterials);
             CreateFallbackPart(PrimitiveType.Sphere, _probeRoot.transform, new Color(0.55f, 0.95f, 1f),
-                new Vector3(0f, 0.16f, 0f), new Vector3(0.22f, 0.22f, 0.22f), unlit: true);
+                new Vector3(0f, 0.16f, 0f), new Vector3(0.22f, 0.22f, 0.22f), _probeFallbackMaterials, unlit: true);
 
             var probeLightGo = new GameObject("ProbeLight");
             probeLightGo.transform.SetParent(_probeRoot.transform, false);
@@ -186,20 +187,18 @@ namespace OWDirectMP.Mod
                     }
                 }
 
-                Bounds b = CalculateLocalBounds(_playerRoot.transform, realVisual);
-                float topY = b.size.sqrMagnitude > 0.01f ? b.max.y : 1.0f;
-                float centerY = b.size.sqrMagnitude > 0.01f ? b.center.y : 0.0f;
-
-                _flashlight.transform.localPosition = new Vector3(0.16f, topY - 0.16f, 0.22f);
+                // Deterministic offsets matched to ModelTemplateCache (feet at -0.98m, head at +0.87m)
+                _flashlight.transform.localPosition = new Vector3(0.16f, 0.72f, 0.22f);
                 _flashlight.transform.localRotation = Quaternion.identity;
-                _playerNameTagTransform.localPosition = new Vector3(0f, topY + 0.55f, 0f);
+                _playerNameTagTransform.localPosition = new Vector3(0f, 1.35f, 0f);
 
                 if (_playerThrusterRenderers.Count == 0)
                 {
                     _fallbackJetpackFlame = CreateFallbackPart(PrimitiveType.Sphere, realVisual.transform,
                         new Color(0.35f, 0.85f, 1f),
-                        new Vector3(0f, centerY - 0.15f, -0.36f),
+                        new Vector3(0f, -0.15f, -0.36f),
                         new Vector3(0.24f, 0.40f, 0.24f),
+                        _playerFallbackMaterials,
                         unlit: true);
                     _fallbackJetpackFlame.SetActive(false);
                 }
@@ -213,24 +212,24 @@ namespace OWDirectMP.Mod
             _playerVisual = fallback;
 
             CreateFallbackPart(PrimitiveType.Capsule, fallback.transform, _accentColor,
-                new Vector3(0f, 0.95f, 0f), new Vector3(0.55f, 0.65f, 0.45f));
+                new Vector3(0f, -0.05f, 0f), new Vector3(0.55f, 0.65f, 0.45f), _playerFallbackMaterials);
             CreateFallbackPart(PrimitiveType.Sphere, fallback.transform, new Color(0.92f, 0.92f, 0.94f),
-                new Vector3(0f, 1.72f, 0f), new Vector3(0.50f, 0.50f, 0.50f));
+                new Vector3(0f, 0.72f, 0f), new Vector3(0.50f, 0.50f, 0.50f), _playerFallbackMaterials);
             CreateFallbackPart(PrimitiveType.Cube, fallback.transform, new Color(0.08f, 0.25f, 0.35f),
-                new Vector3(0f, 1.72f, 0.20f), new Vector3(0.36f, 0.20f, 0.14f));
+                new Vector3(0f, 0.72f, 0.20f), new Vector3(0.36f, 0.20f, 0.14f), _playerFallbackMaterials);
             CreateFallbackPart(PrimitiveType.Cube, fallback.transform, new Color(0.28f, 0.30f, 0.34f),
-                new Vector3(0f, 1.05f, -0.32f), new Vector3(0.46f, 0.62f, 0.26f));
+                new Vector3(0f, 0.05f, -0.32f), new Vector3(0.46f, 0.62f, 0.26f), _playerFallbackMaterials);
 
             _fallbackJetpackFlame = CreateFallbackPart(PrimitiveType.Sphere, fallback.transform, new Color(0.35f, 0.85f, 1f),
-                new Vector3(0f, 0.55f, -0.34f), new Vector3(0.28f, 0.45f, 0.28f), unlit: true);
+                new Vector3(0f, -0.45f, -0.34f), new Vector3(0.28f, 0.45f, 0.28f), _playerFallbackMaterials, unlit: true);
             _fallbackJetpackFlame.SetActive(false);
 
             _flashlightBulb = CreateFallbackPart(PrimitiveType.Sphere, fallback.transform, new Color(1f, 0.98f, 0.85f),
-                new Vector3(0.22f, 1.78f, 0.22f), new Vector3(0.10f, 0.10f, 0.10f), unlit: true);
+                new Vector3(0.22f, 0.78f, 0.22f), new Vector3(0.10f, 0.10f, 0.10f), _playerFallbackMaterials, unlit: true);
             _flashlightBulb.SetActive(false);
 
-            _flashlight.transform.localPosition = new Vector3(0.22f, 1.78f, 0.26f);
-            _playerNameTagTransform.localPosition = new Vector3(0f, 2.35f, 0f);
+            _flashlight.transform.localPosition = new Vector3(0.22f, 0.78f, 0.26f);
+            _playerNameTagTransform.localPosition = new Vector3(0f, 1.35f, 0f);
         }
 
         private void BuildShipVisual()
@@ -252,9 +251,7 @@ namespace OWDirectMP.Mod
                     }
                 }
 
-                Bounds b = CalculateLocalBounds(_shipRoot.transform, realVisual);
-                float topY = b.size.sqrMagnitude > 0.1f ? Mathf.Clamp(b.max.y + 1.2f, 3.0f, 9.0f) : 4.5f;
-                _shipNameTagTransform.localPosition = new Vector3(0f, topY, 0f);
+                _shipNameTagTransform.localPosition = new Vector3(0f, 4.5f, 0f);
                 return;
             }
 
@@ -265,18 +262,18 @@ namespace OWDirectMP.Mod
             _shipVisual = fallback;
 
             CreateFallbackPart(PrimitiveType.Sphere, fallback.transform, new Color(0.55f, 0.40f, 0.25f),
-                new Vector3(0f, 0.6f, 0f), new Vector3(3.4f, 3.0f, 3.8f));
+                new Vector3(0f, 0.6f, 0f), new Vector3(3.4f, 3.0f, 3.8f), _shipFallbackMaterials);
             CreateFallbackPart(PrimitiveType.Sphere, fallback.transform, new Color(0.20f, 0.65f, 0.85f),
-                new Vector3(0f, 0.9f, 1.55f), new Vector3(1.8f, 1.4f, 1.4f));
+                new Vector3(0f, 0.9f, 1.55f), new Vector3(1.8f, 1.4f, 1.4f), _shipFallbackMaterials);
             CreateFallbackPart(PrimitiveType.Cube, fallback.transform, _accentColor,
-                new Vector3(-1.8f, -0.4f, -0.4f), new Vector3(1.2f, 0.25f, 2.2f), new Vector3(0f, 0f, 25f));
+                new Vector3(-1.8f, -0.4f, -0.4f), new Vector3(1.2f, 0.25f, 2.2f), _shipFallbackMaterials, new Vector3(0f, 0f, 25f));
             CreateFallbackPart(PrimitiveType.Cube, fallback.transform, _accentColor,
-                new Vector3(1.8f, -0.4f, -0.4f), new Vector3(1.2f, 0.25f, 2.2f), new Vector3(0f, 0f, -25f));
+                new Vector3(1.8f, -0.4f, -0.4f), new Vector3(1.2f, 0.25f, 2.2f), _shipFallbackMaterials, new Vector3(0f, 0f, -25f));
             CreateFallbackPart(PrimitiveType.Cylinder, fallback.transform, new Color(0.32f, 0.34f, 0.38f),
-                new Vector3(0f, 0.5f, -2.0f), new Vector3(1.4f, 0.6f, 1.4f), new Vector3(90f, 0f, 0f));
+                new Vector3(0f, 0.5f, -2.0f), new Vector3(1.4f, 0.6f, 1.4f), _shipFallbackMaterials, new Vector3(90f, 0f, 0f));
 
             _fallbackShipFlame = CreateFallbackPart(PrimitiveType.Sphere, fallback.transform, new Color(1f, 0.55f, 0.15f),
-                new Vector3(0f, 0.5f, -3.1f), new Vector3(1.2f, 1.2f, 2.2f), unlit: true);
+                new Vector3(0f, 0.5f, -3.1f), new Vector3(1.2f, 1.2f, 2.2f), _shipFallbackMaterials, unlit: true);
             _fallbackShipFlame.SetActive(false);
 
             _shipNameTagTransform.localPosition = new Vector3(0f, 3.6f, 0f);
@@ -411,7 +408,9 @@ namespace OWDirectMP.Mod
             // ── Update Player Avatar ───────────────────────────────────────────
             bool inShip = (_playerFlags & PlayerStateFlags.InShip) != 0;
             bool isDead = (_playerFlags & PlayerStateFlags.IsDead) != 0;
-            bool showAvatar = _hasPlayerState && !inShip && !isDead && !IsPassengerOnShip;
+            bool suppressShip = SuppressRemoteShipProxies && Locator.GetShipBody() != null;
+            // In shared-ship mode, still render the remote player inside the real shared ship!
+            bool showAvatar = _hasPlayerState && !isDead && (suppressShip || (!inShip && !IsPassengerOnShip));
 
             if (showAvatar)
             {
@@ -455,7 +454,12 @@ namespace OWDirectMP.Mod
             }
 
             // ── Update Ship Proxy ──────────────────────────────────────────────
-            if (_hasShipState)
+            if (suppressShip)
+            {
+                if (_shipRoot.activeSelf)
+                    _shipRoot.SetActive(false);
+            }
+            else if (_hasShipState)
             {
                 _shipCurrPos = Vector3.Lerp(_shipCurrPos, _shipTargetPos, t);
                 _shipCurrRot = Quaternion.Slerp(_shipCurrRot, _shipTargetRot, t);
@@ -539,6 +543,7 @@ namespace OWDirectMP.Mod
         {
             ClearPlayerVisual();
             ClearShipVisual();
+            ClearMaterialList(_probeFallbackMaterials);
             if (_playerRoot != null) Object.Destroy(_playerRoot);
             if (_shipRoot != null) Object.Destroy(_shipRoot);
             if (_probeRoot != null) Object.Destroy(_probeRoot);
@@ -555,7 +560,7 @@ namespace OWDirectMP.Mod
                 Object.Destroy(_playerVisual);
                 _playerVisual = null;
             }
-            ClearFallbackMaterials();
+            ClearMaterialList(_playerFallbackMaterials);
         }
 
         private void ClearShipVisual()
@@ -567,25 +572,26 @@ namespace OWDirectMP.Mod
                 Object.Destroy(_shipVisual);
                 _shipVisual = null;
             }
-            ClearFallbackMaterials();
+            ClearMaterialList(_shipFallbackMaterials);
         }
 
-        private void ClearFallbackMaterials()
+        private static void ClearMaterialList(List<Material> materials)
         {
-            for (int i = _fallbackMaterials.Count - 1; i >= 0; i--)
+            for (int i = materials.Count - 1; i >= 0; i--)
             {
-                if (_fallbackMaterials[i] != null)
-                    Object.Destroy(_fallbackMaterials[i]);
+                if (materials[i] != null)
+                    Object.Destroy(materials[i]);
             }
-            _fallbackMaterials.Clear();
+            materials.Clear();
         }
 
-        private GameObject CreateFallbackPart(
+        private static GameObject CreateFallbackPart(
             PrimitiveType type,
             Transform parent,
             Color color,
             Vector3 localPos,
             Vector3 localScale,
+            List<Material> materialBucket,
             Vector3? localEuler = null,
             bool unlit = false)
         {
@@ -608,30 +614,10 @@ namespace OWDirectMP.Mod
                     : (Shader.Find("Standard") ?? Shader.Find("Diffuse"));
                 var mat = new Material(shader) { color = color };
                 renderer.material = mat;
-                _fallbackMaterials.Add(mat);
+                materialBucket.Add(mat);
             }
 
             return go;
-        }
-
-        private static Bounds CalculateLocalBounds(Transform root, GameObject target)
-        {
-            Bounds? combined = null;
-            foreach (var r in target.GetComponentsInChildren<Renderer>(false))
-            {
-                if (r == null || !r.enabled) continue;
-                Bounds wb = r.bounds;
-                Vector3 localCenter = root.InverseTransformPoint(wb.center);
-                Bounds lb = new Bounds(localCenter, wb.size);
-                combined = combined.HasValue ? Encapsulate(combined.Value, lb) : lb;
-            }
-            return combined ?? new Bounds(Vector3.zero, Vector3.zero);
-        }
-
-        private static Bounds Encapsulate(Bounds a, Bounds b)
-        {
-            a.Encapsulate(b);
-            return a;
         }
 
         private static (Transform TagTransform, TextMesh Mesh) CreateNameTag(Transform parent, string text, Vector3 localPos, Color color)
