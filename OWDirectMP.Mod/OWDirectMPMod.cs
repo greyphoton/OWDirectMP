@@ -1282,7 +1282,7 @@ namespace OWDirectMP.Mod
             foreach (var raft in SharedWorldManager.GetActiveRafts())
             {
                 if (raft == null) continue;
-                string raftPath = SharedWorldManager.GetTransformPath(raft.transform);
+                string raftPath = SharedWorldManager.GetStableRaftId(raft);
                 if (SharedWorldManager.IsLocalPlayerActivelyDrivingRaft(raft, raftPath))
                 {
                     var raftBody = raft.GetBody();

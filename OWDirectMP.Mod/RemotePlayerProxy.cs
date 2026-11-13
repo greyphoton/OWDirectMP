@@ -396,18 +396,26 @@ namespace OWDirectMP.Mod
             }
 
             RaftController? matched = null;
-            if (SharedWorldManager.TryGetLocalPlayerRaft(out RaftController? localRaft, out _) && localRaft != null)
+            if (SharedWorldManager.TryGetLocalPlayerRaft(out RaftController? localRaft, out _) &&
+                localRaft != null &&
+                !localRaft.IsDockingOrDocked() &&
+                localRaft.GetBody() != null &&
+                !localRaft.GetBody().IsSuspended())
             {
-                if ((localRaft.transform.position - worldPos).sqrMagnitude < 4225f) // within 65m
+                if ((localRaft.transform.position - worldPos).sqrMagnitude < 64f) // within 8m
                     matched = localRaft;
             }
 
             if (matched == null)
             {
-                float bestDistSq = 1600f; // within 40m
+                float bestDistSq = 64f; // within 8m
                 foreach (var raft in SharedWorldManager.GetActiveRafts())
                 {
-                    if (raft == null || !raft.gameObject.activeInHierarchy)
+                    if (raft == null || !raft.gameObject.activeInHierarchy || raft.IsDockingOrDocked())
+                        continue;
+
+                    OWRigidbody? rBody = raft.GetBody();
+                    if (rBody == null || rBody.IsSuspended())
                         continue;
 
                     float dSq = (raft.transform.position - worldPos).sqrMagnitude;
@@ -421,17 +429,26 @@ namespace OWDirectMP.Mod
 
             if (matched != null)
             {
-                Vector3 raftOffset = _playerTargetVel;
-                if (raftOffset.sqrMagnitude < 0.001f || Mathf.Abs(raftOffset.x) > 4f || Mathf.Abs(raftOffset.z) > 4f)
+                Vector3 rawOffset = _playerTargetVel;
+                Vector3 raftOffset;
+                if (rawOffset.sqrMagnitude >= 0.001f &&
+                    Mathf.Abs(rawOffset.x) < 3.5f &&
+                    Mathf.Abs(rawOffset.z) < 3.5f &&
+                    rawOffset.y > -1.5f &&
+                    rawOffset.y < 3.5f)
                 {
-                    raftOffset = new Vector3(0.85f, 1.0f, -0.35f);
+                    raftOffset = new Vector3(
+                        Mathf.Clamp(rawOffset.x, -2.3f, 2.3f),
+                        Mathf.Clamp(rawOffset.y, 0.2f, 2.3f),
+                        Mathf.Clamp(rawOffset.z, -2.3f, 2.3f));
                 }
                 else
                 {
+                    Vector3 fallbackLocal = matched.transform.InverseTransformPoint(worldPos);
                     raftOffset = new Vector3(
-                        Mathf.Clamp(raftOffset.x, -2.2f, 2.2f),
-                        Mathf.Clamp(raftOffset.y, 0.55f, 2.2f),
-                        Mathf.Clamp(raftOffset.z, -2.2f, 2.2f));
+                        Mathf.Clamp(fallbackLocal.x, -2.3f, 2.3f),
+                        Mathf.Clamp(fallbackLocal.y, 0.2f, 2.3f),
+                        Mathf.Clamp(fallbackLocal.z, -2.3f, 2.3f));
                 }
 
                 Quaternion matchedLocalRot = Quaternion.Inverse(matched.transform.rotation) * worldRot;
@@ -572,19 +589,32 @@ namespace OWDirectMP.Mod
                     hasWorldPose = true;
                     skipGroundAdjust = true;
                 }
-                else if (_mountedRaft != null && _mountedRaft.gameObject.activeInHierarchy)
+                else if (_mountedRaft != null && _mountedRaft.gameObject.activeInHierarchy && !_mountedRaft.IsDockingOrDocked())
                 {
                     float raftLerpT = Mathf.Clamp01(dt * 15f);
                     _mountedRaftLocalPos = Vector3.Lerp(_mountedRaftLocalPos, _mountedRaftTargetLocalPos, raftLerpT);
                     _mountedRaftLocalRot = Quaternion.Slerp(_mountedRaftLocalRot, _mountedRaftTargetLocalRot, raftLerpT);
 
-                    worldPos = _mountedRaft.transform.TransformPoint(_mountedRaftLocalPos);
-                    worldRot = _mountedRaft.transform.rotation * _mountedRaftLocalRot;
-                    hasWorldPose = true;
-                    skipGroundAdjust = true;
+                    Vector3 candidateWorldPos = _mountedRaft.transform.TransformPoint(_mountedRaftLocalPos);
+                    if (AstroSyncHelper.TryToWorld(_playerRefBodyId, _playerTargetPos, _playerTargetRot, out Vector3 trueWorldPos, out _) &&
+                        (candidateWorldPos - trueWorldPos).sqrMagnitude > 36f)
+                    {
+                        _mountedRaft = null;
+                        _playerCurrPos = Vector3.Lerp(_playerCurrPos, _playerTargetPos, t);
+                        _playerCurrRot = Quaternion.Slerp(_playerCurrRot, _playerTargetRot, t);
+                        hasWorldPose = AstroSyncHelper.TryToWorld(_playerRefBodyId, _playerCurrPos, _playerCurrRot, out worldPos, out worldRot);
+                    }
+                    else
+                    {
+                        worldPos = candidateWorldPos;
+                        worldRot = _mountedRaft.transform.rotation * _mountedRaftLocalRot;
+                        hasWorldPose = true;
+                        skipGroundAdjust = true;
+                    }
                 }
                 else
                 {
+                    _mountedRaft = null;
                     _playerCurrPos = Vector3.Lerp(_playerCurrPos, _playerTargetPos, t);
                     _playerCurrRot = Quaternion.Slerp(_playerCurrRot, _playerTargetRot, t);
 
@@ -710,11 +740,20 @@ namespace OWDirectMP.Mod
                     _playerRoot.transform.SetPositionAndRotation(shipTf.TransformPoint(_mountedShipLocalPos), shipTf.rotation);
                 }
             }
-            else if (_mountedRaft != null && _mountedRaft.gameObject.activeInHierarchy)
+            else if (_mountedRaft != null && _mountedRaft.gameObject.activeInHierarchy && !_mountedRaft.IsDockingOrDocked())
             {
-                _playerRoot.transform.SetPositionAndRotation(
-                    _mountedRaft.transform.TransformPoint(_mountedRaftLocalPos),
-                    _mountedRaft.transform.rotation * _mountedRaftLocalRot);
+                Vector3 candidateWorldPos = _mountedRaft.transform.TransformPoint(_mountedRaftLocalPos);
+                if (!AstroSyncHelper.TryToWorld(_playerRefBodyId, _playerTargetPos, _playerTargetRot, out Vector3 trueWorldPos, out _) ||
+                    (candidateWorldPos - trueWorldPos).sqrMagnitude <= 36f)
+                {
+                    _playerRoot.transform.SetPositionAndRotation(
+                        candidateWorldPos,
+                        _mountedRaft.transform.rotation * _mountedRaftLocalRot);
+                }
+                else
+                {
+                    _mountedRaft = null;
+                }
             }
 
             if (cam != null)

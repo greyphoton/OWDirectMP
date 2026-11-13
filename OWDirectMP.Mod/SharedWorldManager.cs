@@ -27,6 +27,7 @@ namespace OWDirectMP.Mod
         private static readonly Dictionary<string, OWItemSocket> _itemSockets = new Dictionary<string, OWItemSocket>(StringComparer.Ordinal);
         private static readonly Dictionary<string, OWItem> _items = new Dictionary<string, OWItem>(StringComparer.Ordinal);
         private static readonly Dictionary<string, RaftController> _rafts = new Dictionary<string, RaftController>(StringComparer.Ordinal);
+        private static readonly Dictionary<RaftController, string> _stableIdByRaft = new Dictionary<RaftController, string>();
         private static readonly Dictionary<string, RaftCarrier> _raftCarriers = new Dictionary<string, RaftCarrier>(StringComparer.Ordinal);
         private static readonly Dictionary<string, RaftDock> _raftDocks = new Dictionary<string, RaftDock>(StringComparer.Ordinal);
         private static readonly Dictionary<string, GhostAirlock> _ghostAirlocks = new Dictionary<string, GhostAirlock>(StringComparer.Ordinal);
@@ -68,9 +69,16 @@ namespace OWDirectMP.Mod
 
         private static readonly FieldInfo? RaftLightSensorsField = AccessTools.Field(typeof(RaftController), "_lightSensors");
         private static readonly FieldInfo? RaftMovingToTargetField = AccessTools.Field(typeof(RaftController), "_movingToTarget");
+        private static readonly FieldInfo? RaftForceApplierField = AccessTools.Field(typeof(RaftController), "_forceApplier");
+        private static readonly FieldInfo? RaftControllerDockField = AccessTools.Field(typeof(RaftController), "_dock");
         private static readonly MethodInfo? RaftUnsuspendMethod = AccessTools.Method(typeof(RaftController), "Unsuspend");
         private static readonly MethodInfo? RaftCarrierOnEntryMethod = AccessTools.Method(typeof(RaftCarrier), "OnEntry", new[] { typeof(GameObject) });
         private static readonly MethodInfo? RaftDockOnPressInteractMethod = AccessTools.Method(typeof(RaftDock), "OnPressInteract");
+        private static readonly FieldInfo? RaftDockStartRaftField = AccessTools.Field(typeof(RaftDock), "_startRaft");
+        private static readonly MethodInfo? RaftDockUndockAfterDelayMethod = AccessTools.Method(typeof(RaftDock), "UndockRaftAfterDelay");
+        private static readonly FieldInfo? RaftCarrierRaftField = AccessTools.Field(typeof(RaftCarrier), "_raft");
+        private static readonly FieldInfo? RaftCarrierStateField = AccessTools.Field(typeof(RaftCarrier), "_state");
+        private static readonly MethodInfo? OWRigidbodyUnsuspendImmediateMethod = AccessTools.Method(typeof(OWRigidbody), "UnsuspendImmediate", new[] { typeof(bool) });
 
         private static readonly MethodInfo? HatchOpenMethod = AccessTools.Method(typeof(HatchController), "OpenHatch");
         private static readonly MethodInfo? HatchCloseMethod = AccessTools.Method(typeof(HatchController), "CloseHatch");
@@ -426,10 +434,48 @@ namespace OWDirectMP.Mod
                     RegisterInCache(_items, item.transform, item);
             }
 
+            foreach (var dock in Resources.FindObjectsOfTypeAll<RaftDock>())
+            {
+                if (dock != null && dock.gameObject.scene.IsValid())
+                {
+                    RegisterInCache(_raftDocks, dock.transform, dock);
+                    if (RaftDockStartRaftField?.GetValue(dock) is RaftController startRaft && startRaft != null)
+                    {
+                        string stableId = NormalizePath(GetTransformPath(dock.transform)) + "/StartRaft";
+                        _stableIdByRaft[startRaft] = stableId;
+                        _rafts[stableId] = startRaft;
+                    }
+                }
+            }
+
             foreach (var raft in Resources.FindObjectsOfTypeAll<RaftController>())
             {
-                if (raft != null && raft.gameObject.scene.IsValid())
-                    RegisterInCache(_rafts, raft.transform, raft);
+                if (raft == null || !raft.gameObject.scene.IsValid())
+                    continue;
+
+                if (!_stableIdByRaft.TryGetValue(raft, out string stableId) || string.IsNullOrEmpty(stableId))
+                {
+                    Transform? origParent = raft.GetBody()?.GetOrigParent() ?? raft.transform.parent;
+                    string baseId = origParent != null ? NormalizePath(GetTransformPath(origParent) + "/" + raft.name) : "/" + raft.name;
+                    if (_rafts.TryGetValue(baseId, out RaftController? existing) && existing != null && existing != raft)
+                    {
+                        Vector3 lp = raft.transform.localPosition;
+                        stableId = $"{baseId}_{Mathf.RoundToInt(lp.x)}_{Mathf.RoundToInt(lp.z)}";
+                    }
+                    else
+                    {
+                        stableId = baseId;
+                    }
+                    _stableIdByRaft[raft] = stableId;
+                }
+
+                _rafts[stableId] = raft;
+                string curPath = GetTransformPath(raft.transform);
+                string curNorm = NormalizePath(curPath);
+                if (!_rafts.ContainsKey(curPath))
+                    _rafts[curPath] = raft;
+                if (!_rafts.ContainsKey(curNorm))
+                    _rafts[curNorm] = raft;
             }
 
             foreach (var carrier in Resources.FindObjectsOfTypeAll<RaftCarrier>())
@@ -472,12 +518,6 @@ namespace OWDirectMP.Mod
             {
                 if (tp != null && tp.gameObject.scene.IsValid())
                     RegisterInCache(_torchProjectors, tp.transform, tp);
-            }
-
-            foreach (var dock in Resources.FindObjectsOfTypeAll<RaftDock>())
-            {
-                if (dock != null && dock.gameObject.scene.IsValid())
-                    RegisterInCache(_raftDocks, dock.transform, dock);
             }
 
             foreach (var hatch in Resources.FindObjectsOfTypeAll<HatchController>())
@@ -612,6 +652,7 @@ namespace OWDirectMP.Mod
             _itemSockets.Clear();
             _items.Clear();
             _rafts.Clear();
+            _stableIdByRaft.Clear();
             _raftCarriers.Clear();
             _raftDocks.Clear();
             _ghostAirlocks.Clear();
@@ -636,7 +677,18 @@ namespace OWDirectMP.Mod
         {
             if (!_cachesBuilt)
                 RebuildWorldCaches();
-            return _rafts.Values;
+            return _stableIdByRaft.Count > 0 ? (IReadOnlyCollection<RaftController>)_stableIdByRaft.Keys : _rafts.Values;
+        }
+
+        public static string GetStableRaftId(RaftController raft)
+        {
+            if (raft == null)
+                return string.Empty;
+            if (!_cachesBuilt)
+                RebuildWorldCaches();
+            if (_stableIdByRaft.TryGetValue(raft, out string id) && !string.IsNullOrEmpty(id))
+                return id;
+            return GetTransformPath(raft.transform);
         }
 
         public static string GetTransformPath(Transform tf)
@@ -1102,6 +1154,54 @@ namespace OWDirectMP.Mod
             });
         }
 
+        private static void EnsureRaftUnsuspendedAndActive(RaftController raft)
+        {
+            if (raft == null)
+                return;
+
+            RaftUnsuspendMethod?.Invoke(raft, null);
+            OWRigidbody? body = raft.GetBody();
+            if (body != null && body.IsSuspended())
+            {
+                OWRigidbodyUnsuspendImmediateMethod?.Invoke(body, new object[] { false });
+            }
+
+            var forceApplier = (RaftForceApplierField?.GetValue(raft) as ForceApplier) ?? raft.GetComponent<ForceApplier>();
+            if (forceApplier != null)
+            {
+                forceApplier.SetApplyForces(true);
+                forceApplier.SetApplyFluids(true);
+            }
+
+            EnsureRaftVisible(raft);
+        }
+
+        private static void EnsureRaftVisible(RaftController raft)
+        {
+            if (raft == null)
+                return;
+
+            var rwc = Locator.GetRingWorldController();
+            if ((rwc == null || !rwc.isPlayerInside) && !PlayerState.InCloakingField() && !PlayerState.InDreamWorld())
+                return;
+
+            foreach (var owr in raft.GetComponentsInChildren<OWRenderer>(true))
+            {
+                if (owr != null)
+                {
+                    owr.SetActivation(true);
+                    owr.SetLODActivation(true);
+                }
+            }
+            foreach (var owc in raft.GetComponentsInChildren<OWCollider>(true))
+            {
+                if (owc != null && owc.GetCollider() != null && !owc.GetCollider().enabled)
+                {
+                    owc.SetActivation(true);
+                }
+            }
+        }
+
         public static bool TryGetLocalPlayerRaft(out RaftController? matchedRaft, out Vector3 raftLocalPos)
         {
             matchedRaft = null;
@@ -1116,14 +1216,20 @@ namespace OWDirectMP.Mod
 
             foreach (var raft in GetActiveRafts())
             {
-                if (raft == null || !raft.gameObject.activeInHierarchy)
+                if (raft == null || !raft.gameObject.activeInHierarchy || raft.IsDockingOrDocked())
+                    continue;
+
+                if (RaftMovingToTargetField != null && (bool)RaftMovingToTargetField.GetValue(raft))
                     continue;
 
                 OWRigidbody? rBody = raft.GetBody();
+                if (rBody == null || rBody.IsSuspended())
+                    continue;
+
                 Vector3 lp = raft.transform.InverseTransformPoint(playerPos);
-                bool riding = raft.IsPlayerRiding(false) ||
-                              (pcc != null && rBody != null && pcc.GetGroundBody() == rBody) ||
-                              (Mathf.Abs(lp.x) < 3.8f && Mathf.Abs(lp.z) < 3.8f && lp.y > -1.0f && lp.y < 3.6f);
+                bool groundedOnRaft = (pcc != null && pcc.GetGroundBody() == rBody) || raft.IsPlayerRiding(false);
+                bool onDeckInWater = raft.InWater() && Mathf.Abs(lp.x) < 2.25f && Mathf.Abs(lp.z) < 2.25f && lp.y >= 0.05f && lp.y <= 2.35f;
+                bool riding = groundedOnRaft || onDeckInWater;
                 if (riding)
                 {
                     float dSq = lp.x * lp.x + lp.z * lp.z;
@@ -1141,7 +1247,11 @@ namespace OWDirectMP.Mod
 
         public static bool IsLocalPlayerActivelyDrivingRaft(RaftController raft, string raftPath)
         {
-            if (raft == null)
+            if (raft == null || raft.IsDockingOrDocked())
+                return false;
+
+            OWRigidbody? rBody = raft.GetBody();
+            if (rBody == null || rBody.IsSuspended())
                 return false;
 
             bool riding = raft.IsPlayerRiding(false) || (TryGetLocalPlayerRaft(out var r, out _) && r == raft);
@@ -1207,9 +1317,9 @@ namespace OWDirectMP.Mod
                     continue;
 
                 var state = kvp.Value;
-                var forceApplier = raft.GetComponent<ForceApplier>();
+                var forceApplier = (RaftForceApplierField?.GetValue(raft) as ForceApplier) ?? raft.GetComponent<ForceApplier>();
 
-                if (Time.unscaledTime - state.LastReceiveTime > 0.6f)
+                if (Time.unscaledTime - state.LastReceiveTime > 0.25f)
                 {
                     if (state.ForcesDisabled)
                     {
@@ -1247,9 +1357,6 @@ namespace OWDirectMP.Mod
                 if (body == null)
                     continue;
 
-                if (body.IsSuspended())
-                    RaftUnsuspendMethod?.Invoke(raft, null);
-
                 var refBody = AstroSyncHelper.ResolveReference(state.Packet.RefBodyId);
                 if (refBody == null)
                     continue;
@@ -1267,16 +1374,50 @@ namespace OWDirectMP.Mod
                 float age = Mathf.Clamp(Time.unscaledTime - state.LastReceiveTime, 0f, 0.10f);
                 Vector3 targetPos = worldPos + worldVel * age;
 
-                if (raft.IsDockingOrDocked() && (targetPos - body.GetPosition()).sqrMagnitude > 1.2f)
-                    raft.Undock();
+                if (raft.IsDockingOrDocked())
+                {
+                    var dock = RaftControllerDockField?.GetValue(raft) as MonoBehaviour;
+                    if (dock != null)
+                    {
+                        int dockState = RaftCarrierStateField != null ? Convert.ToInt32(RaftCarrierStateField.GetValue(dock)) : -1;
+                        // WaitForExit = 5: let the 0.5s undock drop countdown complete cleanly
+                        if (dockState == 5)
+                            continue;
+
+                        if ((targetPos - body.GetPosition()).sqrMagnitude > 1.0f)
+                        {
+                            RaftDockUndockAfterDelayMethod?.Invoke(dock, null);
+                            EnsureRaftUnsuspendedAndActive(raft);
+                        }
+                    }
+                    else if ((targetPos - body.GetPosition()).sqrMagnitude > 1.0f)
+                    {
+                        raft.Undock();
+                        EnsureRaftUnsuspendedAndActive(raft);
+                    }
+                }
+
+                if (body.IsSuspended())
+                    EnsureRaftUnsuspendedAndActive(raft);
+                else
+                    EnsureRaftVisible(raft);
 
                 if (forceApplier != null)
                 {
-                    if (forceApplier.GetApplyForces())
-                        forceApplier.SetApplyForces(false);
-                    if (forceApplier.GetApplyFluids())
-                        forceApplier.SetApplyFluids(false);
-                    state.ForcesDisabled = true;
+                    if (raft.InWater())
+                    {
+                        if (forceApplier.GetApplyForces())
+                            forceApplier.SetApplyForces(false);
+                        if (forceApplier.GetApplyFluids())
+                            forceApplier.SetApplyFluids(false);
+                        state.ForcesDisabled = true;
+                    }
+                    else if (state.ForcesDisabled)
+                    {
+                        forceApplier.SetApplyForces(true);
+                        forceApplier.SetApplyFluids(true);
+                        state.ForcesDisabled = false;
+                    }
                 }
 
                 float distSq = (targetPos - body.GetPosition()).sqrMagnitude;
@@ -1292,7 +1433,7 @@ namespace OWDirectMP.Mod
                     Vector3 localPlayerOffset = raft.transform.InverseTransformPoint(playerBody.GetPosition());
                     playerOnRaft = raft.IsPlayerRiding(false) ||
                         (pcc != null && pcc.GetGroundBody() == body) ||
-                        (Mathf.Abs(localPlayerOffset.x) < 4.2f && Mathf.Abs(localPlayerOffset.z) < 4.2f && localPlayerOffset.y > -1.0f && localPlayerOffset.y < 3.5f);
+                        (raft.InWater() && Mathf.Abs(localPlayerOffset.x) < 2.35f && Mathf.Abs(localPlayerOffset.z) < 2.35f && localPlayerOffset.y >= 0.0f && localPlayerOffset.y <= 2.5f);
 
                     if (playerOnRaft)
                     {
@@ -1450,7 +1591,7 @@ namespace OWDirectMP.Mod
             {
                 Kind = WorldObjectKind.RaftCarrier,
                 ObjectPath = GetTransformPath(instance.transform),
-                TargetPath = GetTransformPath(raft.transform),
+                TargetPath = GetStableRaftId(raft),
                 StateValue = 1
             });
         }
@@ -1630,6 +1771,35 @@ namespace OWDirectMP.Mod
         {
             private static void Postfix(RaftDock __instance) =>
                 NotifyObject(__instance, WorldObjectKind.RaftDock, 1);
+        }
+
+        [HarmonyPatch(typeof(RaftDock), "UndockRaftAfterDelay")]
+        private static class RaftDockUndockAfterDelayPatch
+        {
+            private static void Prefix(RaftDock __instance, ref RaftController? __state)
+            {
+                __state = RaftCarrierRaftField?.GetValue(__instance) as RaftController;
+            }
+
+            private static void Postfix(RaftDock __instance, RaftController? __state)
+            {
+                if (__state != null)
+                    EnsureRaftUnsuspendedAndActive(__state);
+            }
+        }
+
+        [HarmonyPatch(typeof(RaftController), "OnOccupantExitSector")]
+        private static class RaftControllerExitSectorPatch
+        {
+            private static bool Prefix(RaftController __instance)
+            {
+                if (__instance == null)
+                    return true;
+                var dock = RaftControllerDockField?.GetValue(__instance);
+                if (dock == null)
+                    return false;
+                return true;
+            }
         }
 
         [HarmonyPatch(typeof(HatchController), "OpenHatch")]
