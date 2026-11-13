@@ -22,6 +22,10 @@ namespace OWDirectMP.Mod
             AstroObject.Name.RingWorld,
             AstroObject.Name.ProbeCannon,
             AstroObject.Name.HourglassTwins,
+            AstroObject.Name.TimberMoon,
+            AstroObject.Name.VolcanicMoon,
+            AstroObject.Name.SunStation,
+            AstroObject.Name.MapSatellite,
             AstroObject.Name.DreamWorld
         };
 

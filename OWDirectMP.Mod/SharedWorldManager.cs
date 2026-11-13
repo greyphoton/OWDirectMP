@@ -467,8 +467,8 @@ namespace OWDirectMP.Mod
                 }
             }
 
-            // When nobody is piloting and the ship is stationary/parked nearby, let local physics hold it still
-            if (!anyRemotePiloting && lv.sqrMagnitude < 0.15f && distSq < 9.0f && angleDiff < 10f)
+            // When nobody is piloting and the ship is stationary/parked at virtually the exact same spot, let local physics hold it still
+            if (!anyRemotePiloting && lv.sqrMagnitude < 0.1f && distSq < 0.25f && angleDiff < 2.5f)
             {
                 if (_shipForcesDisabled)
                     SetShipForcesEnabled(shipBody, true);
@@ -1854,6 +1854,14 @@ namespace OWDirectMP.Mod
                         {
                             if (socket.GetSocketedItem() != item)
                             {
+                                // Detach item from any prior socket so PlaceIntoSocket doesn't leave two sockets occupied
+                                foreach (var otherSocket in _itemSockets.Values)
+                                {
+                                    if (otherSocket != null && otherSocket != socket && otherSocket.GetSocketedItem() == item)
+                                        otherSocket.RemoveFromSocket();
+                                }
+                                if (socket.IsSocketOccupied())
+                                    socket.RemoveFromSocket();
                                 socket.PlaceIntoSocket(item);
                             }
                         }
@@ -2462,6 +2470,28 @@ namespace OWDirectMP.Mod
             }
         }
 
+        /// <summary>
+        /// Translates a grounded unattached local player along with a transform-driven moving platform.
+        /// </summary>
+        private static void TryCarryGroundedPlayer(Transform? platformTf, Vector3 prevWorldPos, float maxRadiusSq, float minY, float maxY)
+        {
+            if (platformTf == null) return;
+            Vector3 delta = platformTf.position - prevWorldPos;
+            if (delta.sqrMagnitude < 1e-8f) return;
+
+            if (PlayerState.IsAttached() || PlayerState.IsInsideShip()) return;
+            var playerBody = Locator.GetPlayerBody();
+            var playerCtrl = Locator.GetPlayerController();
+            if (playerBody == null || playerCtrl == null || !playerCtrl.IsGrounded()) return;
+
+            Vector3 localRel = platformTf.InverseTransformDirection(playerBody.GetPosition() - prevWorldPos);
+            if (localRel.y >= minY && localRel.y <= maxY && (localRel.x * localRel.x + localRel.z * localRel.z) <= maxRadiusSq)
+            {
+                playerBody.SetPosition(playerBody.GetPosition() + delta);
+                Physics.SyncTransforms();
+            }
+        }
+
         [HarmonyPatch(typeof(Elevator), "Update")]
         private static class LinearElevatorUpdatePatch
         {
@@ -2473,20 +2503,24 @@ namespace OWDirectMP.Mod
             private static void Postfix(Elevator __instance, Vector3 __state)
             {
                 if (__instance == null) return;
-                Vector3 delta = __instance.transform.position - __state;
-                if (delta.sqrMagnitude < 1e-8f) return;
+                TryCarryGroundedPlayer(__instance.transform, __state, 5.0f, -0.6f, 2.4f);
+            }
+        }
 
-                if (PlayerState.IsAttached() || PlayerState.IsInsideShip()) return;
-                var playerBody = Locator.GetPlayerBody();
-                var playerCtrl = Locator.GetPlayerController();
-                if (playerBody == null || playerCtrl == null || !playerCtrl.IsGrounded()) return;
+        [HarmonyPatch(typeof(NomaiElevator), "FixedUpdate")]
+        private static class NomaiElevatorFixedUpdatePatch
+        {
+            private static void Prefix(NomaiElevator __instance, out Vector3 __state)
+            {
+                var root = __instance != null ? NomaiElevRootField?.GetValue(__instance) as Transform : null;
+                __state = root != null ? root.position : Vector3.zero;
+            }
 
-                Vector3 localRel = __instance.transform.InverseTransformDirection(playerBody.GetPosition() - __state);
-                if (localRel.y >= -0.6f && localRel.y <= 2.4f && (localRel.x * localRel.x + localRel.z * localRel.z) <= 5.0f)
-                {
-                    playerBody.SetPosition(playerBody.GetPosition() + delta);
-                    Physics.SyncTransforms();
-                }
+            private static void Postfix(NomaiElevator __instance, Vector3 __state)
+            {
+                if (__instance == null) return;
+                var root = NomaiElevRootField?.GetValue(__instance) as Transform;
+                TryCarryGroundedPlayer(root, __state, 6.25f, -0.6f, 2.6f);
             }
         }
 
@@ -2863,7 +2897,7 @@ namespace OWDirectMP.Mod
                 Vector3 sensorPos = __instance.transform.TransformPoint(sensorOffset);
 
                 float maxDist = SingleLightSensorMaxDistanceField != null ? (float)SingleLightSensorMaxDistanceField.GetValue(__instance) : 35f;
-                if (float.IsNaN(maxDist) || float.IsInfinity(maxDist) || maxDist > 80f) maxDist = 45f;
+                if (float.IsNaN(maxDist) || float.IsInfinity(maxDist) || maxDist > 80f) maxDist = 75f;
                 else if (maxDist <= 0.01f) maxDist = 35f;
                 float maxDistSqr = maxDist * maxDist;
 
@@ -2902,7 +2936,7 @@ namespace OWDirectMP.Mod
                     if (Vector3.Angle(proxy.FlashlightForward, dirToSensor) > 65f)
                         continue;
 
-                    Vector3 sensorWorldDir = directional ? __instance.transform.TransformDirection(localDir) : dirToSensor;
+                    Vector3 sensorWorldDir = directional ? __instance.transform.TransformDirection(localDir).normalized : Vector3.zero;
 
                     // Directional sensor acceptance angle check
                     if (directional)

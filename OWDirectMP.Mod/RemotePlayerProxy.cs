@@ -79,6 +79,8 @@ namespace OWDirectMP.Mod
         private Quaternion _mountedRaftTargetLocalRot = Quaternion.identity;
         private Vector3 _mountedShipLocalPos = new Vector3(0.45f, 0.85f, -1.15f);
         private Vector3 _mountedShipTargetLocalPos = new Vector3(0.45f, 0.85f, -1.15f);
+        private Quaternion _mountedShipLocalRot = Quaternion.identity;
+        private Quaternion _mountedShipTargetLocalRot = Quaternion.identity;
         private bool _wasInShip;
 
         // Ship interpolation state (in RefBodyId local space)
@@ -375,9 +377,19 @@ namespace OWDirectMP.Mod
                 _mountedShipTargetLocalPos = new Vector3(0.45f, 0.85f, -1.15f);
             }
 
+            Transform? shipTf = Locator.GetShipTransform();
+            Quaternion targetLocalRot = Quaternion.identity;
+            if (!IsAtFlightConsole && !IsPassengerOnShip && shipTf != null &&
+                AstroSyncHelper.TryToWorld(_playerRefBodyId, _playerTargetPos, _playerTargetRot, out _, out Quaternion pWorldRot))
+            {
+                targetLocalRot = Quaternion.Inverse(shipTf.rotation) * pWorldRot;
+            }
+            _mountedShipTargetLocalRot = targetLocalRot;
+
             if (!_wasInShip)
             {
                 _mountedShipLocalPos = _mountedShipTargetLocalPos;
+                _mountedShipLocalRot = _mountedShipTargetLocalRot;
                 _wasInShip = true;
             }
         }
@@ -585,9 +597,11 @@ namespace OWDirectMP.Mod
                 Transform? shipTf = inShip ? Locator.GetShipTransform() : null;
                 if (inShip && shipTf != null)
                 {
-                    _mountedShipLocalPos = Vector3.Lerp(_mountedShipLocalPos, _mountedShipTargetLocalPos, Mathf.Clamp01(dt * 18f));
+                    float shipLerpT = Mathf.Clamp01(dt * 18f);
+                    _mountedShipLocalPos = Vector3.Lerp(_mountedShipLocalPos, _mountedShipTargetLocalPos, shipLerpT);
+                    _mountedShipLocalRot = Quaternion.Slerp(_mountedShipLocalRot, _mountedShipTargetLocalRot, shipLerpT);
                     worldPos = shipTf.TransformPoint(_mountedShipLocalPos);
-                    worldRot = shipTf.rotation;
+                    worldRot = shipTf.rotation * _mountedShipLocalRot;
                     hasWorldPose = true;
                     skipGroundAdjust = true;
                 }
@@ -754,7 +768,7 @@ namespace OWDirectMP.Mod
                 Transform? shipTf = Locator.GetShipTransform();
                 if (shipTf != null)
                 {
-                    _playerRoot.transform.SetPositionAndRotation(shipTf.TransformPoint(_mountedShipLocalPos), shipTf.rotation);
+                    _playerRoot.transform.SetPositionAndRotation(shipTf.TransformPoint(_mountedShipLocalPos), shipTf.rotation * _mountedShipLocalRot);
                 }
             }
             else if (_mountedRaft != null && _mountedRaft.gameObject.activeInHierarchy && !_mountedRaft.IsDockingOrDocked())
@@ -785,7 +799,16 @@ namespace OWDirectMP.Mod
             Vector3 bodyLocalVel;
             if (IsInShip || IsAtFlightConsole || IsPassengerOnShip)
             {
-                bodyLocalVel = (_mountedShipTargetLocalPos - _mountedShipLocalPos) / Mathf.Max(dt, 0.001f);
+                Transform? shipTf = Locator.GetShipTransform();
+                if (IsAtFlightConsole || IsPassengerOnShip || shipTf == null)
+                {
+                    bodyLocalVel = Vector3.zero;
+                }
+                else
+                {
+                    Vector3 worldDeltaVel = shipTf.TransformDirection((_mountedShipTargetLocalPos - _mountedShipLocalPos) / Mathf.Max(dt, 0.001f));
+                    bodyLocalVel = _playerRoot.transform.InverseTransformDirection(worldDeltaVel);
+                }
             }
             else if (_mountedRaft != null && _mountedRaft.gameObject.activeInHierarchy)
             {
