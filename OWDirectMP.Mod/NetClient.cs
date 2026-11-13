@@ -121,9 +121,10 @@ namespace OWDirectMP.Mod
             if (!IsJoined)
                 return;
 
-            if (nowMs - _lastPingSentMs >= ProtocolConstants.HeartbeatIntervalMs)
+            long last = Interlocked.Read(ref _lastPingSentMs);
+            if (nowMs - last >= ProtocolConstants.HeartbeatIntervalMs)
             {
-                _lastPingSentMs = nowMs;
+                Interlocked.Exchange(ref _lastPingSentMs, nowMs);
                 Send(PacketSerializer.SerializePing(new PingPongPacket { TimestampMs = nowMs }));
             }
         }
@@ -136,6 +137,11 @@ namespace OWDirectMP.Mod
             try
             {
                 _tcp = new TcpClient { NoDelay = true };
+                try
+                {
+                    _tcp.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true);
+                }
+                catch { }
                 IAsyncResult ar = _tcp.BeginConnect(ip, port, null, null);
                 if (!ar.AsyncWaitHandle.WaitOne(TimeSpan.FromSeconds(5)))
                 {
@@ -143,6 +149,7 @@ namespace OWDirectMP.Mod
                 }
                 _tcp.EndConnect(ar);
                 _stream = _tcp.GetStream();
+                Interlocked.Exchange(ref _lastPingSentMs, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
 
                 _incoming.Enqueue(new NetEvent { Type = NetEventType.ConnectedTcp });
 
@@ -208,6 +215,18 @@ namespace OWDirectMP.Mod
             {
                 while (_running)
                 {
+                    if (_joined && _running)
+                    {
+                        long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                        long last = Interlocked.Read(ref _lastPingSentMs);
+                        if (nowMs - last >= ProtocolConstants.HeartbeatIntervalMs)
+                        {
+                            Interlocked.Exchange(ref _lastPingSentMs, nowMs);
+                            byte[] pingFrame = PacketSerializer.SerializePing(new PingPongPacket { TimestampMs = nowMs });
+                            _outgoing.Enqueue(pingFrame);
+                        }
+                    }
+
                     while (_outgoing.TryDequeue(out byte[] data))
                     {
                         NetworkStream? s = _stream;

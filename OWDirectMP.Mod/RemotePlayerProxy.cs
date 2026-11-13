@@ -384,7 +384,7 @@ namespace OWDirectMP.Mod
                 return false;
             }
             refBodyId = _playerRefBodyId;
-            return AstroSyncHelper.TryToWorld(_playerRefBodyId, _playerCurrPos, _playerCurrRot, out worldPos, out worldRot);
+            return AstroSyncHelper.TryToWorld(_playerRefBodyId, _playerTargetPos, _playerTargetRot, out worldPos, out worldRot);
         }
 
         public bool TryGetShipWorldLocation(out Vector3 worldPos, out Quaternion worldRot, out int refBodyId)

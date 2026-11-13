@@ -47,6 +47,25 @@ namespace OWDirectMP.Mod
 
         public static AstroObject? GetBestReference(Vector3 worldPos)
         {
+            OWRigidbody? playerBody = Locator.GetPlayerBody();
+            if (playerBody != null && (playerBody.GetPosition() - worldPos).sqrMagnitude < 64f)
+            {
+                if (PlayerState.InDreamWorld())
+                {
+                    AstroObject? dw = Locator.GetAstroObject(AstroObject.Name.DreamWorld);
+                    if (dw != null)
+                        return dw;
+                }
+
+                if ((Locator.GetRingWorldController() != null && Locator.GetRingWorldController().isPlayerInside) ||
+                    PlayerState.InCloakingField())
+                {
+                    AstroObject? rw = Locator.GetAstroObject(AstroObject.Name.RingWorld);
+                    if (rw != null)
+                        return rw;
+                }
+            }
+
             if (CachedBodies.Count == 0)
                 RefreshCache();
 

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Reflection;
+using HarmonyLib;
 using OWDirectMP.Shared;
 using OWML.Common;
 using OWML.ModHelper;
@@ -303,7 +304,7 @@ namespace OWDirectMP.Mod
                 if (!ok && toShip)
                     ok = proxy.TryGetPlayerWorldLocation(out targetPos, out targetRot, out refId);
 
-                // Reject uninitialized or Sun-center locations
+                // Wait until position & rotation are initialized properly
                 if (!ok || refId <= 1 || targetPos.sqrMagnitude <= 100f)
                     continue;
 
@@ -313,14 +314,16 @@ namespace OWDirectMP.Mod
                 AstroObject? refAstro = AstroSyncHelper.ResolveReference(refId);
                 Vector3 up = (targetRot * Vector3.up).normalized;
                 if (up.sqrMagnitude < 0.1f) up = Vector3.up;
-                Vector3 destPos = targetPos + up * (toShip ? 4.5f : 1.8f);
+                Vector3 destPos = toShip ? targetPos + up * 4.5f : targetPos + up * 0.2f;
 
-                // Safe ground clearance raycast
-                int groundMask = LayerMask.GetMask("Default", "Terrain");
-                if (groundMask == 0) groundMask = 1;
-                if (Physics.Raycast(destPos + up * 4f, -up, out RaycastHit hit, 8f, groundMask))
+                if (toShip)
                 {
-                    destPos = hit.point + up * 1.5f;
+                    int groundMask = LayerMask.GetMask("Default", "Terrain");
+                    if (groundMask == 0) groundMask = 1;
+                    if (Physics.Raycast(destPos + up * 4f, -up, out RaycastHit hit, 8f, groundMask))
+                    {
+                        destPos = hit.point + up * 1.5f;
+                    }
                 }
 
                 Vector3 matchVel = toShip ? proxy.GetShipWorldVelocity() : proxy.GetPlayerWorldVelocity();
@@ -330,16 +333,13 @@ namespace OWDirectMP.Mod
                 }
 
                 SharedWorldManager.SetWarpInvincible(2.5f);
-                if (refAstro != null && (refAstro.GetAstroObjectName() == AstroObject.Name.RingWorld || refAstro.GetAstroObjectName() == AstroObject.Name.DreamWorld))
-                {
-                    foreach (var sector in refAstro.GetComponentsInChildren<Sector>(true))
-                    {
-                        if (sector != null && !sector.enabled)
-                            sector.enabled = true;
-                    }
-                }
+                SyncEnvironmentPreWarp(refAstro, destPos);
+
                 localBody.WarpToPositionRotation(destPos, targetRot);
                 localBody.SetVelocity(matchVel);
+                Physics.SyncTransforms();
+
+                SyncEnvironmentPostWarp(localBody, refAstro, destPos, targetRot, matchVel);
                 Physics.SyncTransforms();
 
                 _menuUI?.SetMenuOpen(false);
@@ -350,6 +350,188 @@ namespace OWDirectMP.Mod
             }
 
             _menuUI?.AddChatLine("[Local] Waiting for friend position data...");
+        }
+
+        private static void AddPlayerDetectorsToVolume(OWTriggerVolume? volume, GameObject? playerDet, GameObject? camDet)
+        {
+            if (volume == null)
+                return;
+            if (playerDet != null)
+                volume.AddObjectToVolume(playerDet);
+            if (camDet != null)
+                volume.AddObjectToVolume(camDet);
+        }
+
+        private void SyncEnvironmentPreWarp(AstroObject? refAstro, Vector3 destPos)
+        {
+            bool targetInDream = refAstro != null && refAstro.GetAstroObjectName() == AstroObject.Name.DreamWorld;
+            DreamWorldController? dwc = Locator.GetDreamWorldController();
+
+            if (targetInDream)
+            {
+                if (dwc != null && !PlayerState.InDreamWorld())
+                {
+                    DreamArrivalPoint? nearestArrival = FindNearestDreamArrivalPoint(destPos);
+                    if (nearestArrival != null)
+                    {
+                        try
+                        {
+                            dwc.SpawnInDreamWorld(nearestArrival.GetLocation(), nearestArrival);
+                        }
+                        catch (Exception ex)
+                        {
+                            ModHelper.Console.WriteLine($"[OWDirectMP] SpawnInDreamWorld warning: {ex.Message}", MessageType.Warning);
+                        }
+                    }
+                }
+            }
+            else if (PlayerState.InDreamWorld() && dwc != null)
+            {
+                try
+                {
+                    dwc.ExitDreamWorld(DreamWakeType.CampfireExtinguished);
+                }
+                catch (Exception ex)
+                {
+                    ModHelper.Console.WriteLine($"[OWDirectMP] ExitDreamWorld warning: {ex.Message}", MessageType.Warning);
+                }
+            }
+
+            if (refAstro != null)
+            {
+                foreach (var sector in refAstro.GetComponentsInChildren<Sector>(true))
+                {
+                    if (sector != null && !sector.enabled)
+                        sector.enabled = true;
+                }
+            }
+        }
+
+        private void SyncEnvironmentPostWarp(OWRigidbody localBody, AstroObject? refAstro, Vector3 destPos, Quaternion targetRot, Vector3 matchVel)
+        {
+            if (refAstro == null)
+                return;
+
+            GameObject? playerDet = Locator.GetPlayerDetector();
+            GameObject? camDet = Locator.GetPlayerCameraDetector();
+            AstroObject.Name astroName = refAstro.GetAstroObjectName();
+
+            if (astroName == AstroObject.Name.DreamWorld)
+            {
+                DreamWorldController? dwc = Locator.GetDreamWorldController();
+                DreamArrivalPoint? nearestArrival = FindNearestDreamArrivalPoint(destPos);
+                if (dwc != null)
+                {
+                    var dwSector = AccessTools.Field(typeof(DreamWorldController), "_dreamWorldSector")?.GetValue(dwc) as Sector;
+                    var dwVolume = AccessTools.Field(typeof(DreamWorldController), "_dreamWorldVolume")?.GetValue(dwc) as OWTriggerVolume;
+                    AddPlayerDetectorsToVolume(dwSector?.GetTriggerVolume(), playerDet, camDet);
+                    AddPlayerDetectorsToVolume(dwVolume, playerDet, camDet);
+
+                    if (nearestArrival != null)
+                    {
+                        try
+                        {
+                            nearestArrival.OnEnterDreamWorld(dwc.GetPlayerLantern());
+                        }
+                        catch (Exception ex)
+                        {
+                            ModHelper.Console.WriteLine($"[OWDirectMP] Arrival OnEnterDreamWorld warning: {ex.Message}", MessageType.Warning);
+                        }
+
+                        AddPlayerDetectorsToVolume(nearestArrival.GetSector()?.GetTriggerVolume(), playerDet, camDet);
+                        var entryVols = AccessTools.Field(typeof(DreamArrivalPoint), "_entrywayVolumes")?.GetValue(nearestArrival) as OWTriggerVolume[];
+                        if (entryVols != null)
+                        {
+                            foreach (var v in entryVols)
+                                AddPlayerDetectorsToVolume(v, playerDet, camDet);
+                        }
+                    }
+
+                    // Restore exact target destination after SpawnInDreamWorld/OnEnterDreamWorld
+                    localBody.SetPosition(destPos);
+                    localBody.SetRotation(targetRot);
+                    localBody.SetVelocity(matchVel);
+                }
+                return;
+            }
+
+            AddPlayerDetectorsToVolume(refAstro.GetRootSector()?.GetTriggerVolume(), playerDet, camDet);
+
+            if (astroName == AstroObject.Name.RingWorld)
+            {
+                CloakFieldController? cfc = Locator.GetCloakFieldController();
+                if (cfc != null)
+                {
+                    var cloakVol = AccessTools.Field(typeof(CloakFieldController), "_cloakSphereVolume")?.GetValue(cfc) as OWTriggerVolume;
+                    AddPlayerDetectorsToVolume(cloakVol, playerDet, camDet);
+                }
+
+                RingWorldController? rwc = Locator.GetRingWorldController();
+                OWRingRiverCollider? riverCol = refAstro.GetComponentInChildren<OWRingRiverCollider>(true);
+                bool insideHabitat = false;
+                if (riverCol != null)
+                {
+                    Vector3 lp = riverCol.transform.InverseTransformPoint(destPos);
+                    float radialDist = Mathf.Sqrt(lp.x * lp.x + lp.z * lp.z);
+                    insideHabitat = Mathf.Abs(lp.y) < 340f && radialDist < 420f;
+                }
+                else if (rwc != null)
+                {
+                    insideHabitat = Vector3.Distance(destPos, refAstro.transform.position) < 420f;
+                }
+
+                if (insideHabitat && rwc != null)
+                {
+                    try
+                    {
+                        rwc.OnExitDreamWorld();
+                    }
+                    catch (Exception ex)
+                    {
+                        ModHelper.Console.WriteLine($"[OWDirectMP] RingWorld OnExitDreamWorld warning: {ex.Message}", MessageType.Warning);
+                    }
+
+                    var insideVol = AccessTools.Field(typeof(RingWorldController), "_insideRingWorldVolume")?.GetValue(rwc) as OWTriggerVolume;
+                    AddPlayerDetectorsToVolume(insideVol, playerDet, camDet);
+
+                    foreach (var sector in refAstro.GetComponentsInChildren<Sector>(true))
+                    {
+                        if (sector == null)
+                            continue;
+                        if (sector.GetName() == Sector.Name.InvisiblePlanet)
+                        {
+                            sector.enabled = true;
+                            AddPlayerDetectorsToVolume(sector.GetTriggerVolume(), playerDet, camDet);
+                        }
+                    }
+
+                    foreach (var campfire in refAstro.GetComponentsInChildren<DreamCampfire>(true))
+                    {
+                        if (campfire != null && Vector3.Distance(campfire.transform.position, destPos) < 35f)
+                        {
+                            try { campfire.OnExitDreamWorld(); } catch { }
+                        }
+                    }
+                }
+            }
+        }
+
+        private static DreamArrivalPoint? FindNearestDreamArrivalPoint(Vector3 destPos)
+        {
+            DreamArrivalPoint? nearest = null;
+            float bestDistSq = float.MaxValue;
+            foreach (var arrival in Resources.FindObjectsOfTypeAll<DreamArrivalPoint>())
+            {
+                if (arrival == null || !arrival.gameObject.scene.IsValid())
+                    continue;
+                float dSq = (arrival.transform.position - destPos).sqrMagnitude;
+                if (dSq < bestDistSq)
+                {
+                    bestDistSq = dSq;
+                    nearest = arrival;
+                }
+            }
+            return nearest;
         }
 
         private void EnterPassengerMode()
@@ -484,6 +666,16 @@ namespace OWDirectMP.Mod
             float fdt = Time.fixedDeltaTime;
             SharedWorldManager.UpdateSharedShip(fdt);
             SharedWorldManager.UpdateRemoteRafts(fdt);
+        }
+
+        private void OnApplicationFocus(bool hasFocus)
+        {
+            Application.runInBackground = true;
+        }
+
+        private void OnApplicationPause(bool pauseStatus)
+        {
+            Application.runInBackground = true;
         }
 
         private void Update()

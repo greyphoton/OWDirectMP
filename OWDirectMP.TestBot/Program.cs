@@ -97,7 +97,10 @@ namespace OWDirectMP.TestBot
                                 if (ps.PlayerId != _localId)
                                 {
                                     _targetPlayerId = ps.PlayerId;
-                                    _targetRefBodyId = ps.RefBodyId;
+                                    if (_mode != BotMode.Stay || _targetRefBodyId == 0)
+                                    {
+                                        _targetRefBodyId = ps.RefBodyId;
+                                    }
                                     bool targetInShip = (ps.Flags & PlayerStateFlags.InShip) != 0;
                                     if (_mode == BotMode.Follow || _isAttachedToShip)
                                     {
@@ -227,8 +230,8 @@ namespace OWDirectMP.TestBot
                         }
                     }
 
-                    // Apply simple jump arc if jumping
-                    if (_jumpVelY > 0f || _botPos.Y > desiredPos.Y + 0.05f)
+                    // Apply simple jump arc only when actively jumping
+                    if (_jumpVelY != 0f)
                     {
                         _botPos.Y += _jumpVelY * dt;
                         _jumpVelY -= 9.8f * dt;
@@ -333,10 +336,18 @@ namespace OWDirectMP.TestBot
                 _mode = BotMode.Stay;
                 SendChat(stream, "Staying at current position.");
             }
-            else if (cmd.Contains("come") || cmd.Contains("follow"))
+            else if (cmd.Contains("come") || cmd.Contains("tp") || cmd.Contains("follow"))
             {
                 _mode = BotMode.Follow;
+                if (cmd.Contains("come") || cmd.Contains("tp"))
+                {
+                    _botPos = _targetPos;
+                }
                 SendChat(stream, "Following you!");
+            }
+            else if (cmd.Contains("where"))
+            {
+                SendChat(stream, $"Bot at RefBody={_targetRefBodyId}, Pos=({_botPos.X:F1}, {_botPos.Y:F1}, {_botPos.Z:F1}), Mode={_mode}");
             }
             else if (cmd.Contains("patrol") || cmd.Contains("explore") || cmd.Contains("wander"))
             {

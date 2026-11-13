@@ -85,7 +85,7 @@
     </Reference>
   </ItemGroup>
 
-  <Target Name="Deploy" DependsOnTargets="Build">
+  <Target Name="Deploy" AfterTargets="Build">
     <MakeDir Directories="$(ModDeployPath)" />
     <Copy SourceFiles="$(OutputPath)\$(AssemblyName).dll" DestinationFolder="$(ModDeployPath)" />
     <Copy SourceFiles="$(OutputPath)\OWDirectMP.Shared.dll" DestinationFolder="$(ModDeployPath)" />
