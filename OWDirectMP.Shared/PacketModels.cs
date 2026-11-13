@@ -44,7 +44,8 @@ namespace OWDirectMP.Shared
         IsDead = 1 << 2,
         InShip = 1 << 3,
         AtFlightConsole = 1 << 4,
-        WearingSuit = 1 << 5
+        WearingSuit = 1 << 5,
+        OnRaft = 1 << 6
     }
 
     public enum WorldObjectKind : byte

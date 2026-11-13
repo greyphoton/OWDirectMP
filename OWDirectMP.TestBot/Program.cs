@@ -24,6 +24,10 @@ namespace OWDirectMP.TestBot
         private static bool _hasTargetPlayer;
         private static bool _playerWearingSuit;
         private static bool? _suitOverride;
+        private static bool _playerOnRaft;
+        private static NetVec3 _playerRaftLocalPos = new NetVec3(0f, 1.0f, 0f);
+        private static NetVec3 _botRaftLocalPos = new NetVec3(0.85f, 1.0f, -0.35f);
+        private static bool _manualShipAttach;
         private static bool _isAttachedToShip;
         private static bool _flashlightOn = true;
         private static bool _jetpackOn;
@@ -104,25 +108,27 @@ namespace OWDirectMP.TestBot
                                 {
                                     _targetPlayerId = ps.PlayerId;
                                     _playerWearingSuit = (ps.Flags & PlayerStateFlags.WearingSuit) != 0;
+                                    bool targetInShip = (ps.Flags & (PlayerStateFlags.InShip | PlayerStateFlags.AtFlightConsole)) != 0;
+                                    bool targetOnRaft = !targetInShip && (ps.Flags & PlayerStateFlags.OnRaft) != 0;
+                                    _playerOnRaft = targetOnRaft;
+
                                     if (_mode != BotMode.Stay || !_hasTargetPlayer || _targetRefBodyId == 0)
                                     {
                                         _targetRefBodyId = ps.RefBodyId;
                                         _playerPos = ps.Position;
-                                        _playerVel = ps.Velocity;
+                                        _playerVel = (targetOnRaft || targetInShip) ? new NetVec3(0f, 0f, 0f) : ps.Velocity;
                                         _playerRot = ps.Rotation;
                                         _targetRot = ps.Rotation;
                                     }
-                                    bool targetInShip = (ps.Flags & PlayerStateFlags.InShip) != 0;
+                                    if (targetOnRaft)
+                                        _playerRaftLocalPos = ps.Velocity;
+
                                     if (_mode == BotMode.Follow || _isAttachedToShip)
                                     {
                                         GetSurfaceBasis(ps.Rotation, out var right, out var up, out var forward);
-                                        float playerSpeedSq = ps.Velocity.X * ps.Velocity.X + ps.Velocity.Y * ps.Velocity.Y + ps.Velocity.Z * ps.Velocity.Z;
-                                        bool onFastMover = playerSpeedSq > 6.25f;
                                         _targetPos = targetInShip
-                                            ? OffsetPos(ps.Position, right, 0.55f, up, 0f, forward, -0.75f)
-                                            : onFastMover
-                                                ? OffsetPos(ps.Position, right, 0.7f, up, 0.05f, forward, -0.45f)
-                                                : OffsetPos(ps.Position, right, 1.25f, up, 0.10f, forward, 0.35f);
+                                            ? OffsetPos(ps.Position, right, 0.45f, up, 0f, forward, -1.15f)
+                                            : OffsetPos(ps.Position, right, 1.15f, up, 0f, forward, -0.35f);
                                     }
 
                                     if (targetInShip && !_isAttachedToShip)
@@ -133,11 +139,11 @@ namespace OWDirectMP.TestBot
                                             PassengerPlayerId = _localId,
                                             HostShipPlayerId = _targetPlayerId,
                                             IsPassenger = true,
-                                            LocalSeatPos = new NetVec3(0f, 0.85f, -1.25f)
+                                            LocalSeatPos = new NetVec3(0.45f, 0.85f, -1.15f)
                                         }));
                                         Console.WriteLine($"[TestBot] Target #{_targetPlayerId} entered ship -> attached to ship floor!");
                                     }
-                                    else if (!targetInShip && _isAttachedToShip)
+                                    else if (!targetInShip && _isAttachedToShip && !_manualShipAttach)
                                     {
                                         _isAttachedToShip = false;
                                         SendRaw(stream, PacketSerializer.SerializePassengerSync(new PassengerSyncPacket
@@ -191,25 +197,6 @@ namespace OWDirectMP.TestBot
                 if (_localId != 0)
                 {
                     phase += dt;
-
-                    if (_mode != BotMode.Stay && !_isAttachedToShip)
-                    {
-                        _playerPos = new NetVec3(
-                            _playerPos.X + _playerVel.X * dt,
-                            _playerPos.Y + _playerVel.Y * dt,
-                            _playerPos.Z + _playerVel.Z * dt);
-                        if (_mode == BotMode.Follow)
-                        {
-                            _targetPos = new NetVec3(
-                                _targetPos.X + _playerVel.X * dt,
-                                _targetPos.Y + _playerVel.Y * dt,
-                                _targetPos.Z + _playerVel.Z * dt);
-                        }
-                        _botPos = new NetVec3(
-                            _botPos.X + _playerVel.X * dt,
-                            _botPos.Y + _playerVel.Y * dt,
-                            _botPos.Z + _playerVel.Z * dt);
-                    }
 
                     GetSurfaceBasis(_targetRot, out var right, out var up, out var forward);
 
@@ -275,11 +262,12 @@ namespace OWDirectMP.TestBot
                         float dist = (float)Math.Sqrt(moveDistSq);
                         float speed = _mode == BotMode.Orbit
                             ? 6.5f
-                            : (dist > 2.0f ? Math.Max(8f, dist * 5f) : 4.8f);
-                        if (dist > 0.15f)
+                            : Math.Min(14f, Math.Max(2.2f, dist * 4.5f));
+                        if (dist > 0.02f)
                         {
                             float step = Math.Min(dist, speed * dt);
-                            vel = new NetVec3((moveVec.X / dist) * speed, (moveVec.Y / dist) * speed, (moveVec.Z / dist) * speed);
+                            float actualSpeed = dist > 0.08f ? (step / dt) : 0f;
+                            vel = new NetVec3((moveVec.X / dist) * actualSpeed, (moveVec.Y / dist) * actualSpeed, (moveVec.Z / dist) * actualSpeed);
                             _botPos = new NetVec3(
                                 _botPos.X + (moveVec.X / dist) * step,
                                 _botPos.Y + (moveVec.Y / dist) * step,
@@ -289,11 +277,6 @@ namespace OWDirectMP.TestBot
                         {
                             vel = new NetVec3(0f, 0f, 0f);
                         }
-                    }
-
-                    if (_mode != BotMode.Stay)
-                    {
-                        vel = new NetVec3(vel.X + _playerVel.X, vel.Y + _playerVel.Y, vel.Z + _playerVel.Z);
                     }
 
                     // Apply simple jump arc along true surface up normal
@@ -311,9 +294,28 @@ namespace OWDirectMP.TestBot
                     bool wearingSuit = _suitOverride ?? (_playerWearingSuit || _jetpackOn || _mode == BotMode.Orbit);
                     var flags = wearingSuit ? PlayerStateFlags.WearingSuit : PlayerStateFlags.None;
                     if (_flashlightOn) flags |= PlayerStateFlags.FlashlightOn;
-                    if (wearingSuit && (_jetpackOn || (!_isAttachedToShip && (_mode == BotMode.Orbit || distSq > 25f))))
+                    if (wearingSuit && (_jetpackOn || (!_isAttachedToShip && !_playerOnRaft && (_mode == BotMode.Orbit || distSq > 25f))))
                         flags |= PlayerStateFlags.JetpackOn;
-                    if (_isAttachedToShip) flags |= PlayerStateFlags.InShip;
+                    if (_isAttachedToShip)
+                    {
+                        flags |= PlayerStateFlags.InShip;
+                        vel = new NetVec3(0.45f, 0.85f, -1.15f);
+                    }
+                    else if (_playerOnRaft && _mode != BotMode.Stay)
+                    {
+                        flags |= PlayerStateFlags.OnRaft;
+                        float targetRx = Math.Clamp(_playerRaftLocalPos.X + 0.85f, -1.4f, 1.4f);
+                        if (Math.Abs(targetRx - _playerRaftLocalPos.X) < 0.45f)
+                            targetRx = Math.Clamp(_playerRaftLocalPos.X - 0.85f, -1.4f, 1.4f);
+                        float targetRz = Math.Clamp(_playerRaftLocalPos.Z - 0.35f, -1.4f, 1.4f);
+                        float targetRy = Math.Clamp(_playerRaftLocalPos.Y, 0.75f, 1.6f) + _jumpHeight;
+                        float rLerp = Math.Min(1f, dt * 10f);
+                        _botRaftLocalPos = new NetVec3(
+                            _botRaftLocalPos.X + (targetRx - _botRaftLocalPos.X) * rLerp,
+                            _botRaftLocalPos.Y + (targetRy - _botRaftLocalPos.Y) * rLerp,
+                            _botRaftLocalPos.Z + (targetRz - _botRaftLocalPos.Z) * rLerp);
+                        vel = _botRaftLocalPos;
+                    }
 
                     NetVec3 sentPos = _jumpHeight > 0f
                         ? OffsetPos(_botPos, right, 0f, up, _jumpHeight, forward, 0f)
@@ -396,18 +398,20 @@ namespace OWDirectMP.TestBot
             }
             else if (cmd.Contains("attach") || cmd.Contains("buckle"))
             {
+                _manualShipAttach = true;
                 _isAttachedToShip = true;
                 SendRaw(stream, PacketSerializer.SerializePassengerSync(new PassengerSyncPacket
                 {
                     PassengerPlayerId = _localId,
                     HostShipPlayerId = _targetPlayerId,
                     IsPassenger = true,
-                    LocalSeatPos = new NetVec3(0f, 0.85f, -1.25f)
+                    LocalSeatPos = new NetVec3(0.45f, 0.85f, -1.15f)
                 }));
                 SendChat(stream, "Attached to ship floor.");
             }
             else if (cmd.Contains("detach") || cmd.Contains("unbuckle"))
             {
+                _manualShipAttach = false;
                 _isAttachedToShip = false;
                 SendRaw(stream, PacketSerializer.SerializePassengerSync(new PassengerSyncPacket
                 {
@@ -425,6 +429,8 @@ namespace OWDirectMP.TestBot
             else if (cmd.Contains("come") || cmd.Contains("tp") || cmd.Contains("follow"))
             {
                 _mode = BotMode.Follow;
+                if (!_isAttachedToShip || cmd.Contains("come") || cmd.Contains("tp"))
+                    _manualShipAttach = false;
                 if (cmd.Contains("come") || cmd.Contains("tp"))
                 {
                     _botPos = _targetPos;

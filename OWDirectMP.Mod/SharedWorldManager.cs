@@ -1102,9 +1102,50 @@ namespace OWDirectMP.Mod
             });
         }
 
+        public static bool TryGetLocalPlayerRaft(out RaftController? matchedRaft, out Vector3 raftLocalPos)
+        {
+            matchedRaft = null;
+            raftLocalPos = Vector3.zero;
+            OWRigidbody? playerBody = Locator.GetPlayerBody();
+            if (playerBody == null)
+                return false;
+
+            PlayerCharacterController? pcc = Locator.GetPlayerController();
+            Vector3 playerPos = playerBody.GetPosition();
+            float bestDistSq = float.MaxValue;
+
+            foreach (var raft in GetActiveRafts())
+            {
+                if (raft == null || !raft.gameObject.activeInHierarchy)
+                    continue;
+
+                OWRigidbody? rBody = raft.GetBody();
+                Vector3 lp = raft.transform.InverseTransformPoint(playerPos);
+                bool riding = raft.IsPlayerRiding(false) ||
+                              (pcc != null && rBody != null && pcc.GetGroundBody() == rBody) ||
+                              (Mathf.Abs(lp.x) < 3.8f && Mathf.Abs(lp.z) < 3.8f && lp.y > -1.0f && lp.y < 3.6f);
+                if (riding)
+                {
+                    float dSq = lp.x * lp.x + lp.z * lp.z;
+                    if (dSq < bestDistSq)
+                    {
+                        bestDistSq = dSq;
+                        matchedRaft = raft;
+                        raftLocalPos = lp;
+                    }
+                }
+            }
+
+            return matchedRaft != null;
+        }
+
         public static bool IsLocalPlayerActivelyDrivingRaft(RaftController raft, string raftPath)
         {
-            if (raft == null || !raft.IsPlayerRiding(false))
+            if (raft == null)
+                return false;
+
+            bool riding = raft.IsPlayerRiding(false) || (TryGetLocalPlayerRaft(out var r, out _) && r == raft);
+            if (!riding)
                 return false;
 
             if (_remoteRaftStates.TryGetValue(raftPath, out var st) && (Time.unscaledTime - st.LastReceiveTime < 0.45f))

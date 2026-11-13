@@ -72,12 +72,14 @@ namespace OWDirectMP.Mod
         private Vector3 _playerTargetVel;
         private PlayerStateFlags _playerFlags;
         private Vector3 _smoothedAnimLocalVel;
-        private float _lastPlayerStateTime;
         private RaftController? _mountedRaft;
         private Vector3 _mountedRaftLocalPos;
         private Vector3 _mountedRaftTargetLocalPos;
         private Quaternion _mountedRaftLocalRot = Quaternion.identity;
         private Quaternion _mountedRaftTargetLocalRot = Quaternion.identity;
+        private Vector3 _mountedShipLocalPos = new Vector3(0.45f, 0.85f, -1.15f);
+        private Vector3 _mountedShipTargetLocalPos = new Vector3(0.45f, 0.85f, -1.15f);
+        private bool _wasInShip;
 
         // Ship interpolation state (in RefBodyId local space)
         private bool _hasShipState;
@@ -339,13 +341,49 @@ namespace OWDirectMP.Mod
             _playerTargetRot = rot;
             _playerTargetVel = new Vector3(pkt.Velocity.X, pkt.Velocity.Y, pkt.Velocity.Z);
             _playerFlags = pkt.Flags;
-            _lastPlayerStateTime = Time.unscaledTime;
+            UpdateMountedShipState();
             UpdateMountedRaftState();
+        }
+
+        private void UpdateMountedShipState()
+        {
+            bool inShip = IsInShip || IsAtFlightConsole || IsPassengerOnShip;
+            if (!inShip)
+            {
+                _wasInShip = false;
+                return;
+            }
+
+            if (IsAtFlightConsole)
+            {
+                _mountedShipTargetLocalPos = (_playerTargetVel.sqrMagnitude > 0.001f && _playerTargetVel.sqrMagnitude < 20f)
+                    ? _playerTargetVel
+                    : new Vector3(0f, 0.85f, 1.15f);
+            }
+            else if (IsInShip && _playerTargetVel.sqrMagnitude > 0.001f && _playerTargetVel.sqrMagnitude < 20f)
+            {
+                _mountedShipTargetLocalPos = _playerTargetVel;
+            }
+            else if (LocalSeatPos.sqrMagnitude > 0.001f)
+            {
+                _mountedShipTargetLocalPos = LocalSeatPos;
+            }
+            else
+            {
+                _mountedShipTargetLocalPos = new Vector3(0.45f, 0.85f, -1.15f);
+            }
+
+            if (!_wasInShip)
+            {
+                _mountedShipLocalPos = _mountedShipTargetLocalPos;
+                _wasInShip = true;
+            }
         }
 
         private void UpdateMountedRaftState()
         {
-            if (IsInShip || IsDead || IsPassengerOnShip)
+            bool onRaft = (_playerFlags & PlayerStateFlags.OnRaft) != 0;
+            if (!onRaft || IsInShip || IsAtFlightConsole || IsDead || IsPassengerOnShip)
             {
                 _mountedRaft = null;
                 return;
@@ -358,38 +396,53 @@ namespace OWDirectMP.Mod
             }
 
             RaftController? matched = null;
-            Vector3 matchedLocalPos = Vector3.zero;
-            Quaternion matchedLocalRot = Quaternion.identity;
-            float bestDistSq = float.MaxValue;
-
-            foreach (var raft in SharedWorldManager.GetActiveRafts())
+            if (SharedWorldManager.TryGetLocalPlayerRaft(out RaftController? localRaft, out _) && localRaft != null)
             {
-                if (raft == null || !raft.gameObject.activeInHierarchy)
-                    continue;
+                if ((localRaft.transform.position - worldPos).sqrMagnitude < 4225f) // within 65m
+                    matched = localRaft;
+            }
 
-                Vector3 lp = raft.transform.InverseTransformPoint(worldPos);
-                if (Mathf.Abs(lp.x) < 3.6f && Mathf.Abs(lp.z) < 3.6f && lp.y > -1.2f && lp.y < 3.8f)
+            if (matched == null)
+            {
+                float bestDistSq = 1600f; // within 40m
+                foreach (var raft in SharedWorldManager.GetActiveRafts())
                 {
-                    float dSq = lp.x * lp.x + lp.z * lp.z;
+                    if (raft == null || !raft.gameObject.activeInHierarchy)
+                        continue;
+
+                    float dSq = (raft.transform.position - worldPos).sqrMagnitude;
                     if (dSq < bestDistSq)
                     {
                         bestDistSq = dSq;
                         matched = raft;
-                        matchedLocalPos = lp;
-                        matchedLocalRot = Quaternion.Inverse(raft.transform.rotation) * worldRot;
                     }
                 }
             }
 
             if (matched != null)
             {
+                Vector3 raftOffset = _playerTargetVel;
+                if (raftOffset.sqrMagnitude < 0.001f || Mathf.Abs(raftOffset.x) > 4f || Mathf.Abs(raftOffset.z) > 4f)
+                {
+                    raftOffset = new Vector3(0.85f, 1.0f, -0.35f);
+                }
+                else
+                {
+                    raftOffset = new Vector3(
+                        Mathf.Clamp(raftOffset.x, -2.2f, 2.2f),
+                        Mathf.Clamp(raftOffset.y, 0.55f, 2.2f),
+                        Mathf.Clamp(raftOffset.z, -2.2f, 2.2f));
+                }
+
+                Quaternion matchedLocalRot = Quaternion.Inverse(matched.transform.rotation) * worldRot;
+
                 if (_mountedRaft != matched)
                 {
                     _mountedRaft = matched;
-                    _mountedRaftLocalPos = matchedLocalPos;
+                    _mountedRaftLocalPos = raftOffset;
                     _mountedRaftLocalRot = matchedLocalRot;
                 }
-                _mountedRaftTargetLocalPos = matchedLocalPos;
+                _mountedRaftTargetLocalPos = raftOffset;
                 _mountedRaftTargetLocalRot = matchedLocalRot;
             }
             else
@@ -421,6 +474,11 @@ namespace OWDirectMP.Mod
 
         public Vector3 GetPlayerWorldVelocity()
         {
+            if ((IsInShip || IsAtFlightConsole || IsPassengerOnShip) && Locator.GetShipBody() != null)
+                return Locator.GetShipBody().GetVelocity();
+            if (_mountedRaft != null && _mountedRaft.GetBody() != null)
+                return _mountedRaft.GetBody().GetVelocity();
+
             var refBody = AstroSyncHelper.ResolveReference(_playerRefBodyId);
             if (refBody != null)
                 return AstroSyncHelper.ToWorldVelocity(refBody, _playerTargetVel);
@@ -492,43 +550,43 @@ namespace OWDirectMP.Mod
             OWCamera? cam = Locator.GetActiveCamera();
 
             // ── Update Player Avatar ───────────────────────────────────────────
-            bool inShip = (_playerFlags & PlayerStateFlags.InShip) != 0;
+            bool inShip = IsInShip || IsAtFlightConsole || IsPassengerOnShip;
             bool isDead = (_playerFlags & PlayerStateFlags.IsDead) != 0;
             bool suppressShip = SuppressRemoteShipProxies && Locator.GetShipBody() != null;
             // In shared-ship mode, still render the remote player inside the real shared ship!
-            bool showAvatar = _hasPlayerState && !isDead && (suppressShip || (!inShip && !IsPassengerOnShip));
+            bool showAvatar = _hasPlayerState && !isDead && (suppressShip || !inShip);
 
             if (showAvatar)
             {
                 Vector3 worldPos;
                 Quaternion worldRot;
                 bool hasWorldPose;
+                bool skipGroundAdjust = false;
 
-                if (_mountedRaft != null && _mountedRaft.gameObject.activeInHierarchy)
+                Transform? shipTf = inShip ? Locator.GetShipTransform() : null;
+                if (inShip && shipTf != null)
                 {
-                    float raftLerpT = Mathf.Clamp01(dt * 24f);
+                    _mountedShipLocalPos = Vector3.Lerp(_mountedShipLocalPos, _mountedShipTargetLocalPos, Mathf.Clamp01(dt * 18f));
+                    worldPos = shipTf.TransformPoint(_mountedShipLocalPos);
+                    worldRot = shipTf.rotation;
+                    hasWorldPose = true;
+                    skipGroundAdjust = true;
+                }
+                else if (_mountedRaft != null && _mountedRaft.gameObject.activeInHierarchy)
+                {
+                    float raftLerpT = Mathf.Clamp01(dt * 15f);
                     _mountedRaftLocalPos = Vector3.Lerp(_mountedRaftLocalPos, _mountedRaftTargetLocalPos, raftLerpT);
                     _mountedRaftLocalRot = Quaternion.Slerp(_mountedRaftLocalRot, _mountedRaftTargetLocalRot, raftLerpT);
 
                     worldPos = _mountedRaft.transform.TransformPoint(_mountedRaftLocalPos);
                     worldRot = _mountedRaft.transform.rotation * _mountedRaftLocalRot;
-
-                    AstroObject? curRef = AstroSyncHelper.ResolveReference(_playerRefBodyId);
-                    if (curRef != null)
-                    {
-                        _playerCurrPos = curRef.transform.InverseTransformPoint(worldPos);
-                        _playerCurrRot = Quaternion.Inverse(curRef.transform.rotation) * worldRot;
-                    }
                     hasWorldPose = true;
+                    skipGroundAdjust = true;
                 }
                 else
                 {
-                    float age = Mathf.Clamp(Time.unscaledTime - _lastPlayerStateTime, 0f, 0.12f);
-                    Vector3 extrapolatedTargetPos = _playerTargetPos + _playerTargetVel * age;
-                    float lerpSpeed = _playerTargetVel.sqrMagnitude > 9f ? 28f : 18f;
-                    float posT = Mathf.Clamp01(dt * lerpSpeed);
-                    _playerCurrPos = Vector3.Lerp(_playerCurrPos, extrapolatedTargetPos, posT);
-                    _playerCurrRot = Quaternion.Slerp(_playerCurrRot, _playerTargetRot, posT);
+                    _playerCurrPos = Vector3.Lerp(_playerCurrPos, _playerTargetPos, t);
+                    _playerCurrRot = Quaternion.Slerp(_playerCurrRot, _playerTargetRot, t);
 
                     hasWorldPose = AstroSyncHelper.TryToWorld(_playerRefBodyId, _playerCurrPos, _playerCurrRot, out worldPos, out worldRot);
                 }
@@ -539,7 +597,8 @@ namespace OWDirectMP.Mod
                     UpdateSuitVisualState(wearingSuit);
 
                     bool jetpackOn = wearingSuit && (_playerFlags & PlayerStateFlags.JetpackOn) != 0;
-                    worldPos = AdjustForGroundSurface(worldPos, worldRot, jetpackOn, inShip);
+                    if (!skipGroundAdjust)
+                        worldPos = AdjustForGroundSurface(worldPos, worldRot, jetpackOn, inShip);
 
                     if (!_playerRoot.activeSelf)
                         _playerRoot.SetActive(true);
@@ -636,17 +695,57 @@ namespace OWDirectMP.Mod
             }
         }
 
+        public void LateUpdate()
+        {
+            if (_playerRoot == null || !_playerRoot.activeSelf)
+                return;
+
+            OWCamera? cam = Locator.GetActiveCamera();
+
+            if (IsInShip || IsAtFlightConsole || IsPassengerOnShip)
+            {
+                Transform? shipTf = Locator.GetShipTransform();
+                if (shipTf != null)
+                {
+                    _playerRoot.transform.SetPositionAndRotation(shipTf.TransformPoint(_mountedShipLocalPos), shipTf.rotation);
+                }
+            }
+            else if (_mountedRaft != null && _mountedRaft.gameObject.activeInHierarchy)
+            {
+                _playerRoot.transform.SetPositionAndRotation(
+                    _mountedRaft.transform.TransformPoint(_mountedRaftLocalPos),
+                    _mountedRaft.transform.rotation * _mountedRaftLocalRot);
+            }
+
+            if (cam != null)
+                Billboard(_playerNameTagTransform, cam.transform);
+        }
+
         private void UpdatePlayerAnimator(float dt, bool jetpackOn)
         {
             if (_playerAnimator == null || !_playerAnimator.isActiveAndEnabled)
                 return;
 
-            // Convert AstroObject-local velocity into the remote player's local body frame (immune to floating origin)
-            AstroObject? refAstro = AstroSyncHelper.ResolveReference(_playerRefBodyId);
-            Vector3 worldVel = refAstro != null
-                ? refAstro.transform.TransformDirection(_playerTargetVel)
-                : _playerTargetVel;
-            Vector3 bodyLocalVel = _playerRoot.transform.InverseTransformDirection(worldVel);
+            Vector3 bodyLocalVel;
+            if (IsInShip || IsAtFlightConsole || IsPassengerOnShip)
+            {
+                bodyLocalVel = (_mountedShipTargetLocalPos - _mountedShipLocalPos) / Mathf.Max(dt, 0.001f);
+            }
+            else if (_mountedRaft != null && _mountedRaft.gameObject.activeInHierarchy)
+            {
+                Vector3 raftDeltaVel = _mountedRaft.transform.TransformDirection(
+                    (_mountedRaftTargetLocalPos - _mountedRaftLocalPos) / Mathf.Max(dt, 0.001f));
+                bodyLocalVel = _playerRoot.transform.InverseTransformDirection(raftDeltaVel);
+            }
+            else
+            {
+                // Convert AstroObject-local velocity into the remote player's local body frame (immune to floating origin)
+                AstroObject? refAstro = AstroSyncHelper.ResolveReference(_playerRefBodyId);
+                Vector3 worldVel = refAstro != null
+                    ? refAstro.transform.TransformDirection(_playerTargetVel)
+                    : _playerTargetVel;
+                bodyLocalVel = _playerRoot.transform.InverseTransformDirection(worldVel);
+            }
 
             _smoothedAnimLocalVel = Vector3.Lerp(_smoothedAnimLocalVel, bodyLocalVel, Mathf.Clamp01(dt * 12f));
 

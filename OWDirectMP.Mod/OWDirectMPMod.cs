@@ -669,6 +669,17 @@ namespace OWDirectMP.Mod
             SharedWorldManager.UpdateRemoteRafts(fdt);
         }
 
+        private void LateUpdate()
+        {
+            if (!_inPlayableScene)
+                return;
+
+            foreach (var proxy in _proxies.Values)
+            {
+                proxy.LateUpdate();
+            }
+        }
+
         private void OnApplicationFocus(bool hasFocus)
         {
             Application.runInBackground = true;
@@ -1154,6 +1165,7 @@ namespace OWDirectMP.Mod
         private void SendLocalStates()
         {
             OWRigidbody? playerBody = Locator.GetPlayerBody();
+            OWRigidbody? shipBody = Locator.GetShipBody();
             if (playerBody != null)
             {
                 AstroObject? refAstro = AstroSyncHelper.GetBestReference(playerBody.GetPosition());
@@ -1167,13 +1179,32 @@ namespace OWDirectMP.Mod
                     bool jetpackOn = _cachedJetpack != null &&
                                      (_cachedJetpack.IsTranslationalThrusterFiring() || _cachedJetpack.IsBoosterFiring());
 
+                    bool localInShip = PlayerState.IsInsideShip() || PlayerState.AtFlightConsole() || SharedWorldManager.IsBuckledToSharedShip;
+                    if (!localInShip && shipBody != null)
+                    {
+                        Vector3 shipOffset = shipBody.transform.InverseTransformPoint(playerBody.GetPosition());
+                        if (Mathf.Abs(shipOffset.x) < 2.2f && Mathf.Abs(shipOffset.y) < 2.2f && shipOffset.z > -3.2f && shipOffset.z < 2.6f)
+                            localInShip = true;
+                    }
+
                     PlayerStateFlags flags = PlayerStateFlags.None;
                     if (jetpackOn) flags |= PlayerStateFlags.JetpackOn;
                     if (PlayerState.IsFlashlightOn()) flags |= PlayerStateFlags.FlashlightOn;
                     if (PlayerState.IsDead()) flags |= PlayerStateFlags.IsDead;
-                    if (PlayerState.IsInsideShip()) flags |= PlayerStateFlags.InShip;
+                    if (localInShip) flags |= PlayerStateFlags.InShip;
                     if (PlayerState.AtFlightConsole()) flags |= PlayerStateFlags.AtFlightConsole;
                     if (PlayerState.IsWearingSuit()) flags |= PlayerStateFlags.WearingSuit;
+
+                    if (localInShip && shipBody != null)
+                    {
+                        Vector3 localShipPos = shipBody.transform.InverseTransformPoint(playerBody.GetPosition());
+                        vel = new NetVec3(localShipPos.x, localShipPos.y, localShipPos.z);
+                    }
+                    else if (!localInShip && SharedWorldManager.TryGetLocalPlayerRaft(out _, out Vector3 localRaftOffset))
+                    {
+                        flags |= PlayerStateFlags.OnRaft;
+                        vel = new NetVec3(localRaftOffset.x, localRaftOffset.y, localRaftOffset.z);
+                    }
 
                     _netClient.Send(PacketSerializer.SerializePlayerState(new PlayerStatePacket
                     {
@@ -1187,7 +1218,6 @@ namespace OWDirectMP.Mod
                 }
             }
 
-            OWRigidbody? shipBody = Locator.GetShipBody();
             if (shipBody != null && ShouldLocalSendShipState())
             {
                 AstroObject? refAstro = AstroSyncHelper.GetBestReference(shipBody.GetPosition());
