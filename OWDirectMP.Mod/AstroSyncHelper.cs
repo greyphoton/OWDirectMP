@@ -120,11 +120,12 @@ namespace OWDirectMP.Mod
         {
             refBodyId = (int)refAstro.GetAstroObjectName();
 
-            Vector3 lp = refAstro.transform.InverseTransformPoint(body.GetPosition());
+            Vector3 bodyPos = body.GetPosition();
+            Vector3 lp = refAstro.transform.InverseTransformPoint(bodyPos);
             Quaternion lr = Quaternion.Inverse(refAstro.transform.rotation) * body.GetRotation();
             OWRigidbody astroRb = refAstro.GetOWRigidbody();
-            Vector3 relVel = astroRb != null ? body.GetRelativeVelocity(astroRb) : body.GetVelocity();
-            Vector3 lv = refAstro.transform.InverseTransformDirection(relVel);
+            Vector3 refVelAtPoint = astroRb != null ? astroRb.GetPointVelocity(bodyPos) : Vector3.zero;
+            Vector3 lv = refAstro.transform.InverseTransformDirection(body.GetVelocity() - refVelAtPoint);
 
             localPos = new NetVec3(lp.x, lp.y, lp.z);
             localRot = new NetQuat(lr.x, lr.y, lr.z, lr.w);
@@ -156,6 +157,13 @@ namespace OWDirectMP.Mod
             Vector3 worldRelVel = refAstro.transform.TransformDirection(localVel);
             OWRigidbody astroRb = refAstro.GetOWRigidbody();
             return astroRb != null ? (worldRelVel + astroRb.GetVelocity()) : worldRelVel;
+        }
+
+        public static Vector3 ToWorldVelocityAtPoint(AstroObject refAstro, Vector3 localVel, Vector3 worldPos)
+        {
+            Vector3 worldRelVel = refAstro.transform.TransformDirection(localVel);
+            OWRigidbody astroRb = refAstro.GetOWRigidbody();
+            return astroRb != null ? (worldRelVel + astroRb.GetPointVelocity(worldPos)) : worldRelVel;
         }
     }
 }

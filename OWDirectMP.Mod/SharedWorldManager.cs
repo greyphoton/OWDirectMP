@@ -123,6 +123,7 @@ namespace OWDirectMP.Mod
         private static bool _isBuckledToShip;
         private static ShipStatePacket? _remoteShipPacket;
         private static float _lastRemoteShipTime = -100f;
+        private static bool _shipForcesDisabled;
 
         private static bool _harmonyApplied;
         private static bool _cachesBuilt;
@@ -183,6 +184,7 @@ namespace OWDirectMP.Mod
             _remoteRaftStates.Clear();
             _remoteShipPacket = null;
             _lastRemoteShipTime = -100f;
+            _shipForcesDisabled = false;
             _isBuckledToShip = false;
             _sharedShipAttachPoint = null;
         }
@@ -301,15 +303,32 @@ namespace OWDirectMP.Mod
             _lastRemoteShipTime = Time.unscaledTime;
         }
 
+        private static void SetShipForcesEnabled(OWRigidbody shipBody, bool enabled)
+        {
+            var forceApplier = shipBody.GetComponent<ForceApplier>();
+            if (forceApplier != null)
+            {
+                if (forceApplier.GetApplyForces() != enabled)
+                    forceApplier.SetApplyForces(enabled);
+                if (forceApplier.GetApplyFluids() != enabled)
+                    forceApplier.SetApplyFluids(enabled);
+            }
+            _shipForcesDisabled = !enabled;
+        }
+
         public static void UpdateSharedShip(float dt)
         {
             if (_isBuckledToShip && !PlayerState.IsAttached())
                 _isBuckledToShip = false;
 
-            if (!IsRemotePlayerPilotingShip || _remoteShipPacket == null || PlayerState.AtFlightConsole())
-                return;
-
             OWRigidbody? shipBody = Locator.GetShipBody();
+            if (!IsRemotePlayerPilotingShip || _remoteShipPacket == null || PlayerState.AtFlightConsole())
+            {
+                if (_shipForcesDisabled && shipBody != null)
+                    SetShipForcesEnabled(shipBody, true);
+                return;
+            }
+
             if (shipBody == null)
                 return;
 
@@ -323,14 +342,42 @@ namespace OWDirectMP.Mod
                 lr = Quaternion.identity;
             Vector3 lv = new Vector3(_remoteShipPacket.Velocity.X, _remoteShipPacket.Velocity.Y, _remoteShipPacket.Velocity.Z);
 
-            if (!AstroSyncHelper.TryToWorld(_remoteShipPacket.RefBodyId, lp, lr, out Vector3 worldPos, out Quaternion worldRot))
+            float age = Mathf.Clamp(Time.unscaledTime - _lastRemoteShipTime, 0f, 0.12f);
+            Vector3 extrapolatedLocalPos = lp + lv * age;
+
+            if (!AstroSyncHelper.TryToWorld(_remoteShipPacket.RefBodyId, extrapolatedLocalPos, lr, out Vector3 targetPos, out Quaternion worldRot))
                 return;
 
-            Vector3 worldVel = AstroSyncHelper.ToWorldVelocity(refBody, lv);
-            float age = Mathf.Clamp(Time.unscaledTime - _lastRemoteShipTime, 0f, 0.12f);
-            Vector3 targetPos = worldPos + worldVel * age;
-
+            Vector3 worldVel = AstroSyncHelper.ToWorldVelocityAtPoint(refBody, lv, targetPos);
             float distSq = (targetPos - shipBody.GetPosition()).sqrMagnitude;
+            float angleDiff = Quaternion.Angle(shipBody.GetRotation(), worldRot);
+
+            bool anyRemotePiloting = false;
+            var proxies = RemotePlayerProxy.ActiveProxies;
+            for (int i = 0; i < proxies.Count; i++)
+            {
+                if (proxies[i] != null && proxies[i].IsAtFlightConsole)
+                {
+                    anyRemotePiloting = true;
+                    break;
+                }
+            }
+
+            // When nobody is piloting and the ship is stationary/parked nearby, let local physics hold it still
+            if (!anyRemotePiloting && lv.sqrMagnitude < 0.15f && distSq < 9.0f && angleDiff < 10f)
+            {
+                if (_shipForcesDisabled)
+                    SetShipForcesEnabled(shipBody, true);
+                return;
+            }
+
+            // Deadzone against micro-jitter when nearly stationary
+            if (distSq < 0.0009f && angleDiff < 0.25f && lv.sqrMagnitude < 0.02f)
+                return;
+
+            if (!_shipForcesDisabled)
+                SetShipForcesEnabled(shipBody, false);
+
             float lerpT = Mathf.Clamp01(dt * 16f);
             Vector3 nextPos = distSq > 225f ? targetPos : Vector3.Lerp(shipBody.GetPosition(), targetPos, lerpT);
             Quaternion nextRot = distSq > 225f ? worldRot : Quaternion.Slerp(shipBody.GetRotation(), worldRot, lerpT);
@@ -346,7 +393,7 @@ namespace OWDirectMP.Mod
             {
                 relPos = shipBody.transform.InverseTransformPoint(playerBody.GetPosition());
                 relRot = Quaternion.Inverse(shipBody.transform.rotation) * playerBody.GetRotation();
-                relVel = shipBody.transform.InverseTransformDirection(playerBody.GetVelocity() - shipBody.GetVelocity());
+                relVel = playerBody.GetVelocity() - shipBody.GetVelocity();
             }
 
             if (shipBody.IsSuspended())
@@ -361,7 +408,7 @@ namespace OWDirectMP.Mod
             {
                 playerBody.SetPosition(shipBody.transform.TransformPoint(relPos));
                 playerBody.SetRotation(shipBody.transform.rotation * relRot);
-                playerBody.SetVelocity(worldVel + shipBody.transform.TransformDirection(relVel));
+                playerBody.SetVelocity(worldVel + relVel);
                 Physics.SyncTransforms();
             }
         }
@@ -1367,12 +1414,12 @@ namespace OWDirectMP.Mod
                     lr = Quaternion.identity;
                 Vector3 lv = new Vector3(state.Packet.Velocity.X, state.Packet.Velocity.Y, state.Packet.Velocity.Z);
 
-                if (!AstroSyncHelper.TryToWorld(state.Packet.RefBodyId, lp, lr, out Vector3 worldPos, out Quaternion worldRot))
+                float age = Mathf.Clamp(Time.unscaledTime - state.LastReceiveTime, 0f, 0.10f);
+                Vector3 extrapolatedLocalPos = lp + lv * age;
+                if (!AstroSyncHelper.TryToWorld(state.Packet.RefBodyId, extrapolatedLocalPos, lr, out Vector3 targetPos, out Quaternion worldRot))
                     continue;
 
-                Vector3 worldVel = AstroSyncHelper.ToWorldVelocity(refBody, lv);
-                float age = Mathf.Clamp(Time.unscaledTime - state.LastReceiveTime, 0f, 0.10f);
-                Vector3 targetPos = worldPos + worldVel * age;
+                Vector3 worldVel = AstroSyncHelper.ToWorldVelocityAtPoint(refBody, lv, targetPos);
 
                 if (raft.IsDockingOrDocked())
                 {
@@ -1515,10 +1562,18 @@ namespace OWDirectMP.Mod
         [HarmonyPatch(typeof(ImpactSensor), "OnCollisionEnter")]
         private static class ImpactSensorCollisionPatch
         {
-            private static bool Prefix()
+            private static bool Prefix(ImpactSensor __instance)
             {
                 if (_warpInvincibleTimer > 0f)
                     return false;
+                if (_shipForcesDisabled && IsRemotePlayerPilotingShip && !PlayerState.AtFlightConsole())
+                {
+                    if (PlayerState.IsInsideShip())
+                        return false;
+                    OWRigidbody? shipBody = Locator.GetShipBody();
+                    if (shipBody != null && __instance != null && __instance.transform.IsChildOf(shipBody.transform))
+                        return false;
+                }
                 return true;
             }
         }
