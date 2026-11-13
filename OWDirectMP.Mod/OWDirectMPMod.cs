@@ -40,6 +40,7 @@ namespace OWDirectMP.Mod
 
         private void Start()
         {
+            Application.runInBackground = true;
             ModHelper.Console.WriteLine($"[OWDirectMP] Loaded v{ModHelper.Manifest.Version} (Shared World TCP)", MessageType.Success);
 
             SharedWorldManager.EnsureHarmonyPatched();
