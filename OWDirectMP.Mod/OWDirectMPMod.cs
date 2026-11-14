@@ -308,7 +308,10 @@ namespace OWDirectMP.Mod
                 if (!ok || refId <= 1 || targetPos.sqrMagnitude <= 100f)
                     continue;
 
-                // Safely exit local ship consoles & attach points before warp
+                // Close menu BEFORE exiting ship/consoles so RestorePreviousInputs() pops KeyboardInput cleanly first
+                _menuUI?.SetMenuOpen(false);
+                if (_isPassenger || SharedWorldManager.IsBuckledToSharedShip)
+                    ExitPassengerShip();
                 ExitLocalShipAndConsoles();
 
                 AstroObject? refAstro = AstroSyncHelper.ResolveReference(refId);
@@ -342,8 +345,8 @@ namespace OWDirectMP.Mod
                 SyncEnvironmentPostWarp(localBody, refAstro, destPos, targetRot, matchVel);
                 Physics.SyncTransforms();
                 SharedWorldManager.ReapplyKnownStates();
+                SharedWorldManager.EnsureGameplayInputAndCameraReady(restoreCharacterMovement: true);
 
-                _menuUI?.SetMenuOpen(false);
                 string label = toShip ? $"{proxy.PlayerName}'s ship" : proxy.PlayerName;
                 _menuUI?.AddChatLine($"[Local] Warped to {label}.");
                 SharedWorldManager.PostNotification($"WARPED TO {label.ToUpperInvariant()}");
@@ -558,13 +561,20 @@ namespace OWDirectMP.Mod
             OWRigidbody? localBody = Locator.GetPlayerBody();
             OWRigidbody? sharedShip = Locator.GetShipBody();
             if (localBody == null) return;
+            if (sharedShip == null)
+            {
+                _menuUI?.AddChatLine("[Local] Shared ship is unavailable right now.");
+                return;
+            }
 
             foreach (var proxy in _proxies.Values)
             {
+                // Close menu BEFORE exiting cockpit/attach points so input stack pops KeyboardInput first
+                _menuUI?.SetMenuOpen(false);
                 ExitLocalShipAndConsoles();
 
                 // If shared ship exists and friend's ship position is known & elsewhere, move shared ship there first
-                if (sharedShip != null && !PlayerState.AtFlightConsole() &&
+                if (!PlayerState.AtFlightConsole() &&
                     proxy.TryGetShipWorldLocation(out Vector3 remoteShipPos, out Quaternion remoteShipRot, out int shipRefId) &&
                     shipRefId > 1 && remoteShipPos.sqrMagnitude > 100f &&
                     (sharedShip.GetPosition() - remoteShipPos).sqrMagnitude > 25f)
@@ -575,7 +585,7 @@ namespace OWDirectMP.Mod
                     Physics.SyncTransforms();
                 }
 
-                if (sharedShip != null && SharedWorldManager.ToggleSharedShipBuckle(warpInsideCabin: true))
+                if (SharedWorldManager.ToggleSharedShipBuckle(warpInsideCabin: true))
                 {
                     _isPassenger = true;
                     _hostShipPlayerId = proxy.PlayerId;
@@ -591,7 +601,6 @@ namespace OWDirectMP.Mod
                     if (_menuUI != null)
                     {
                         _menuUI.IsPassengerMode = true;
-                        _menuUI.SetMenuOpen(false);
                         _menuUI.SetProximityPrompt($"[BUCKLED] Riding with {proxy.PlayerName} — Press [B] or [Space] to Unbuckle");
                     }
 
@@ -640,22 +649,32 @@ namespace OWDirectMP.Mod
             try
             {
                 var cockpit = Locator.GetShipTransform()?.GetComponentInChildren<ShipCockpitController>();
-                if (cockpit != null && PlayerState.AtFlightConsole())
+                if (cockpit != null && (PlayerState.AtFlightConsole() || cockpit.enabled))
                 {
                     typeof(ShipCockpitController).GetMethod("ExitFlightConsole", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public)?.Invoke(cockpit, null);
+                    // Complete immediately so the 0.2s delayed CompleteExitFlightConsole doesn't fire post-warp or detach passenger buckle later
+                    typeof(ShipCockpitController).GetMethod("CompleteExitFlightConsole", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public)?.Invoke(cockpit, null);
+                    cockpit.enabled = false;
                 }
 
-                var attachPoint = Locator.GetPlayerTransform()?.GetComponentInChildren<PlayerAttachPoint>();
-                if (attachPoint != null)
+                Transform? playerTf = Locator.GetPlayerTransform();
+                var attachPoint = playerTf?.GetComponentInParent<PlayerAttachPoint>();
+                if (attachPoint != null && attachPoint.enabled)
                 {
                     attachPoint.DetachPlayer();
                 }
 
                 // Reset internal ship state flags so HighSpeedImpactSensor doesn't kill player post-warp
                 SharedWorldManager.UnbuckleFromSharedShip();
+                if (playerTf != null && playerTf.parent != null)
+                    playerTf.SetParent(null);
+                Locator.GetPlayerBody()?.MakeNonKinematic();
+
                 typeof(PlayerState).GetField("_insideShip", BindingFlags.NonPublic | BindingFlags.Static)?.SetValue(null, false);
                 typeof(PlayerState).GetField("_atFlightConsole", BindingFlags.NonPublic | BindingFlags.Static)?.SetValue(null, false);
                 typeof(PlayerState).GetField("_isAttached", BindingFlags.NonPublic | BindingFlags.Static)?.SetValue(null, false);
+
+                SharedWorldManager.EnsureGameplayInputAndCameraReady(restoreCharacterMovement: true);
             }
             catch { }
         }

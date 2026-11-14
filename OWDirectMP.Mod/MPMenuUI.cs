@@ -297,7 +297,16 @@ namespace OWDirectMP.Mod
             {
                 try
                 {
-                    OWInput.RestorePreviousInputs();
+                    if (OWInput.GetInputMode() == InputMode.KeyboardInput)
+                    {
+                        OWInput.RestorePreviousInputs();
+                    }
+
+                    // Guard against mismatched stacks (e.g. if another system changed input mode while menu was open)
+                    if (OWInput.GetInputMode() == InputMode.KeyboardInput)
+                    {
+                        OWInput.ChangeInputMode(PlayerState.AtFlightConsole() ? InputMode.ShipCockpit : InputMode.Character);
+                    }
                 }
                 catch { }
                 _inputModePushed = false;
@@ -591,7 +600,12 @@ namespace OWDirectMP.Mod
         {
             if (_inputModePushed)
             {
-                try { OWInput.RestorePreviousInputs(); } catch { }
+                try
+                {
+                    if (OWInput.GetInputMode() == InputMode.KeyboardInput)
+                        OWInput.RestorePreviousInputs();
+                }
+                catch { }
                 _inputModePushed = false;
             }
         }

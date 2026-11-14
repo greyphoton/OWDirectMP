@@ -217,6 +217,11 @@ namespace OWDirectMP.Mod
         private static readonly FieldInfo? AttachPlayerBodyField = AccessTools.Field(typeof(PlayerAttachPoint), "_playerOWRigidbody");
         private static readonly FieldInfo? AttachPlayerCtrlField = AccessTools.Field(typeof(PlayerAttachPoint), "_playerController");
         private static readonly FieldInfo? AttachFpsCamField = AccessTools.Field(typeof(PlayerAttachPoint), "_fpsCamController");
+        private static readonly FieldInfo? PlayerCtrlMovementLockedField = AccessTools.Field(typeof(PlayerCharacterController), "_isMovementLocked");
+        private static readonly FieldInfo? PlayerCtrlTurningLockedField = AccessTools.Field(typeof(PlayerCharacterController), "_isTurningLocked");
+        private static readonly FieldInfo? PlayerCamSnappingField = AccessTools.Field(typeof(PlayerCameraController), "_isSnapping");
+        private static readonly FieldInfo? PlayerCamLockedOnField = AccessTools.Field(typeof(PlayerCameraController), "_isLockedOn");
+        private static readonly FieldInfo? PlayerStateAttachedField = AccessTools.Field(typeof(PlayerState), "_isAttached");
 
         private static readonly List<NomaiInterfaceSlot> _subscribedSlots = new List<NomaiInterfaceSlot>();
         private static readonly List<AbstractGhostDoorInterface> _subscribedGhostDoors = new List<AbstractGhostDoorInterface>();
@@ -232,6 +237,11 @@ namespace OWDirectMP.Mod
         private static bool _cachesBuilt;
         private static float _warpInvincibleTimer;
         private static bool _suppressBlowOutAudio;
+
+        private const float RemoteRaftSyncTimeout = 0.55f;
+        private static readonly Dictionary<int, float> _nativeSensorIlluminatedTime = new Dictionary<int, float>();
+        private static readonly HashSet<int> _remotelyDrivenRaftBodies = new HashSet<int>();
+        private static float _lastRemoteRaftCarryTime = -100f;
 
         public static bool SuppressNetworkSend { get; private set; }
         public static bool IsRemotePlayerPilotingShip => _remoteShipPacket != null && (Time.unscaledTime - _lastRemoteShipTime < 0.65f);
@@ -331,17 +341,70 @@ namespace OWDirectMP.Mod
             return attach;
         }
 
+        public static void EnsureGameplayInputAndCameraReady(bool restoreCharacterMovement)
+        {
+            try
+            {
+                var pcc = Locator.GetPlayerController();
+                if (pcc != null)
+                {
+                    PlayerCtrlTurningLockedField?.SetValue(pcc, false);
+                    if (restoreCharacterMovement)
+                    {
+                        PlayerCtrlMovementLockedField?.SetValue(pcc, false);
+                        pcc.UnlockMovement();
+                        pcc.SetColliderActivation(true);
+                    }
+                }
+
+                var camCtrl = Locator.GetPlayerCameraController();
+                if (camCtrl != null)
+                {
+                    PlayerCamSnappingField?.SetValue(camCtrl, false);
+                    PlayerCamLockedOnField?.SetValue(camCtrl, false);
+                }
+
+                if (!PlayerState.AtFlightConsole())
+                {
+                    for (int i = 0; i < 6; i++)
+                    {
+                        InputMode cur = OWInput.GetInputMode();
+                        if (cur == InputMode.KeyboardInput || cur == InputMode.Menu || cur == InputMode.Rebinding)
+                            OWInput.RestorePreviousInputs();
+                        else
+                            break;
+                    }
+
+                    InputMode after = OWInput.GetInputMode();
+                    if (after != InputMode.Character)
+                    {
+                        OWInput.ChangeInputMode(InputMode.Character);
+                    }
+                }
+            }
+            catch { }
+        }
+
         public static void UnbuckleFromSharedShip()
         {
             try
             {
-                if (_sharedShipAttachPoint != null && PlayerState.IsAttached())
+                if (_sharedShipAttachPoint != null && _sharedShipAttachPoint.enabled)
                 {
                     _sharedShipAttachPoint.DetachPlayer();
+                }
+                else
+                {
+                    Transform? playerTf = Locator.GetPlayerTransform();
+                    if (playerTf != null && _sharedShipAttachPoint != null && playerTf.parent == _sharedShipAttachPoint.transform)
+                        playerTf.SetParent(null);
+                    Locator.GetPlayerBody()?.MakeNonKinematic();
+                    PlayerStateAttachedField?.SetValue(null, false);
                 }
             }
             catch { }
             _isBuckledToShip = false;
+            EnsureGameplayInputAndCameraReady(restoreCharacterMovement: true);
         }
 
         public static bool ToggleSharedShipBuckle(bool warpInsideCabin = false)
@@ -393,8 +456,11 @@ namespace OWDirectMP.Mod
                 attach.transform.rotation = shipTf.rotation;
             }
 
+            EnsureGameplayInputAndCameraReady(restoreCharacterMovement: true);
             attach.AttachPlayer();
             _isBuckledToShip = true;
+            // Ensure Start() or AttachPlayer()'s LockMovement cannot lock camera turning or input mode
+            EnsureGameplayInputAndCameraReady(restoreCharacterMovement: false);
             return true;
         }
 
@@ -915,6 +981,9 @@ namespace OWDirectMP.Mod
             _rotaryDials.Clear();
             _sharedShipAttachPoint = null;
             _isBuckledToShip = false;
+            _nativeSensorIlluminatedTime.Clear();
+            _remotelyDrivenRaftBodies.Clear();
+            _lastRemoteRaftCarryTime = -100f;
             _cachesBuilt = false;
         }
 
@@ -1951,8 +2020,8 @@ namespace OWDirectMP.Mod
 
                 Vector3 lp = raft.transform.InverseTransformPoint(playerPos);
                 bool groundedOnRaft = (pcc != null && pcc.GetGroundBody() == rBody) || raft.IsPlayerRiding(false);
-                bool onDeckInWater = raft.InWater() && Mathf.Abs(lp.x) < 2.25f && Mathf.Abs(lp.z) < 2.25f && lp.y >= 0.05f && lp.y <= 2.35f;
-                bool riding = groundedOnRaft || onDeckInWater;
+                bool onDeck = Mathf.Abs(lp.x) < 2.85f && Mathf.Abs(lp.z) < 2.85f && lp.y >= -0.4f && lp.y <= 3.4f;
+                bool riding = groundedOnRaft || onDeck;
                 if (riding)
                 {
                     float dSq = lp.x * lp.x + lp.z * lp.z;
@@ -1973,6 +2042,9 @@ namespace OWDirectMP.Mod
             if (raft == null || raft.IsDockingOrDocked())
                 return false;
 
+            if (RaftMovingToTargetField != null && (bool)RaftMovingToTargetField.GetValue(raft))
+                return false;
+
             OWRigidbody? rBody = raft.GetBody();
             if (rBody == null || rBody.IsSuspended())
                 return false;
@@ -1981,10 +2053,10 @@ namespace OWDirectMP.Mod
             if (!riding)
                 return false;
 
-            if (_remoteRaftStates.TryGetValue(raftPath, out var st) && (Time.unscaledTime - st.LastReceiveTime < 0.45f))
+            if (_remoteRaftStates.TryGetValue(raftPath, out var st) && (Time.unscaledTime - st.LastReceiveTime < RemoteRaftSyncTimeout))
             {
                 // Passive passengers standing on a remotely driven raft must NOT send competing RaftSyncPackets.
-                // Only take over authority if the local player is actively illuminating a LightSensor on the raft.
+                // Only take over authority if the LOCAL player (never a remote proxy!) is genuinely illuminating a LightSensor on the raft.
                 var sensors = RaftLightSensorsField?.GetValue(raft) as LightSensor[];
                 if (sensors != null)
                 {
@@ -1998,8 +2070,12 @@ namespace OWDirectMP.Mod
 
                         if (heldLantern != null && sensor.IsIlluminatedByLantern(heldLantern))
                             return true;
-                        if (flashOn)
+
+                        if (flashOn && _nativeSensorIlluminatedTime.TryGetValue(sensor.GetInstanceID(), out float nativeTime) &&
+                            (Time.unscaledTime - nativeTime) < 0.25f)
+                        {
                             return true;
+                        }
                     }
                 }
                 return false;
@@ -2040,10 +2116,13 @@ namespace OWDirectMP.Mod
                     continue;
 
                 var state = kvp.Value;
+                OWRigidbody? body = raft.GetBody();
                 var forceApplier = (RaftForceApplierField?.GetValue(raft) as ForceApplier) ?? raft.GetComponent<ForceApplier>();
 
-                if (Time.unscaledTime - state.LastReceiveTime > 0.25f)
+                void RestoreLocalRaftForces()
                 {
+                    if (body != null)
+                        _remotelyDrivenRaftBodies.Remove(body.GetInstanceID());
                     if (state.ForcesDisabled)
                     {
                         if (forceApplier != null)
@@ -2053,36 +2132,38 @@ namespace OWDirectMP.Mod
                         }
                         state.ForcesDisabled = false;
                     }
+                }
+
+                if (Time.unscaledTime - state.LastReceiveTime > RemoteRaftSyncTimeout)
+                {
+                    RestoreLocalRaftForces();
                     continue;
                 }
 
                 // Do not override while RaftCarrier/DamRaftLift crane is moving this raft
                 bool movingToTarget = RaftMovingToTargetField != null && (bool)RaftMovingToTargetField.GetValue(raft);
                 if (movingToTarget)
+                {
+                    RestoreLocalRaftForces();
                     continue;
+                }
 
                 // If local player actively took over the light controls, let local physics drive
                 if (IsLocalPlayerActivelyDrivingRaft(raft, kvp.Key))
                 {
-                    if (state.ForcesDisabled)
-                    {
-                        if (forceApplier != null)
-                        {
-                            forceApplier.SetApplyForces(true);
-                            forceApplier.SetApplyFluids(true);
-                        }
-                        state.ForcesDisabled = false;
-                    }
+                    RestoreLocalRaftForces();
                     continue;
                 }
 
-                OWRigidbody? body = raft.GetBody();
                 if (body == null)
                     continue;
 
                 var refBody = AstroSyncHelper.ResolveReference(state.Packet.RefBodyId);
                 if (refBody == null)
+                {
+                    RestoreLocalRaftForces();
                     continue;
+                }
 
                 Vector3 lp = new Vector3(state.Packet.Position.X, state.Packet.Position.Y, state.Packet.Position.Z);
                 Quaternion lr = new Quaternion(state.Packet.Rotation.X, state.Packet.Rotation.Y, state.Packet.Rotation.Z, state.Packet.Rotation.W);
@@ -2093,7 +2174,10 @@ namespace OWDirectMP.Mod
                 float age = Mathf.Clamp(Time.unscaledTime - state.LastReceiveTime, 0f, 0.10f);
                 Vector3 extrapolatedLocalPos = lp + lv * age;
                 if (!AstroSyncHelper.TryToWorld(state.Packet.RefBodyId, extrapolatedLocalPos, lr, out Vector3 targetPos, out Quaternion worldRot))
+                {
+                    RestoreLocalRaftForces();
                     continue;
+                }
 
                 Vector3 worldVel = AstroSyncHelper.ToWorldVelocityAtPoint(refBody, lv, targetPos);
 
@@ -2105,7 +2189,10 @@ namespace OWDirectMP.Mod
                         int dockState = RaftCarrierStateField != null ? Convert.ToInt32(RaftCarrierStateField.GetValue(dock)) : -1;
                         // WaitForExit = 5: let the 0.5s undock drop countdown complete cleanly
                         if (dockState == 5)
+                        {
+                            RestoreLocalRaftForces();
                             continue;
+                        }
 
                         if ((targetPos - body.GetPosition()).sqrMagnitude > 1.0f)
                         {
@@ -2125,28 +2212,37 @@ namespace OWDirectMP.Mod
                 else
                     EnsureRaftVisible(raft);
 
+                // Unconditionally suppress local gravity/buoyancy/fluid forces AND RaftController._localAcceleration
+                // while remotely driven so local physics never fights the synced raft pose.
+                _remotelyDrivenRaftBodies.Add(body.GetInstanceID());
                 if (forceApplier != null)
                 {
-                    if (raft.InWater())
-                    {
-                        if (forceApplier.GetApplyForces())
-                            forceApplier.SetApplyForces(false);
-                        if (forceApplier.GetApplyFluids())
-                            forceApplier.SetApplyFluids(false);
-                        state.ForcesDisabled = true;
-                    }
-                    else if (state.ForcesDisabled)
-                    {
-                        forceApplier.SetApplyForces(true);
-                        forceApplier.SetApplyFluids(true);
-                        state.ForcesDisabled = false;
-                    }
+                    if (forceApplier.GetApplyForces())
+                        forceApplier.SetApplyForces(false);
+                    if (forceApplier.GetApplyFluids())
+                        forceApplier.SetApplyFluids(false);
+                    state.ForcesDisabled = true;
                 }
 
-                float distSq = (targetPos - body.GetPosition()).sqrMagnitude;
+                Vector3 prevPos = body.GetPosition();
+                Quaternion prevRot = body.GetRotation();
+                float distSq = (targetPos - prevPos).sqrMagnitude;
                 float lerpT = Mathf.Clamp01(dt * 15f);
-                Vector3 nextPos = distSq > 100f ? targetPos : Vector3.Lerp(body.GetPosition(), targetPos, lerpT);
-                Quaternion nextRot = distSq > 100f ? worldRot : Quaternion.Slerp(body.GetRotation(), worldRot, lerpT);
+                Vector3 nextPos = distSq > 100f ? targetPos : Vector3.Lerp(prevPos, targetPos, lerpT);
+                Quaternion nextRot = distSq > 100f ? worldRot : Quaternion.Slerp(prevRot, worldRot, lerpT);
+
+                Vector3 worldAngVel = Vector3.zero;
+                if (distSq <= 100f && dt > 0.0001f)
+                {
+                    Quaternion deltaRot = nextRot * Quaternion.Inverse(prevRot);
+                    deltaRot.ToAngleAxis(out float angleDeg, out Vector3 axis);
+                    if (angleDeg > 180f) angleDeg -= 360f;
+                    if (axis.sqrMagnitude > 0.0001f && Mathf.Abs(angleDeg) > 0.001f)
+                    {
+                        float angSpeed = Mathf.Clamp(angleDeg * Mathf.Deg2Rad / dt, -6f, 6f);
+                        worldAngVel = axis.normalized * angSpeed;
+                    }
+                }
 
                 bool playerOnRaft = false;
                 Vector3 relPos = Vector3.zero;
@@ -2154,29 +2250,35 @@ namespace OWDirectMP.Mod
                 Vector3 relVel = Vector3.zero;
                 if (playerBody != null && !PlayerState.IsAttached())
                 {
-                    Vector3 localPlayerOffset = raft.transform.InverseTransformPoint(playerBody.GetPosition());
+                    Vector3 playerPos = playerBody.GetPosition();
+                    Vector3 localPlayerOffset = raft.transform.InverseTransformPoint(playerPos);
                     playerOnRaft = raft.IsPlayerRiding(false) ||
                         (pcc != null && pcc.GetGroundBody() == body) ||
-                        (raft.InWater() && Mathf.Abs(localPlayerOffset.x) < 2.35f && Mathf.Abs(localPlayerOffset.z) < 2.35f && localPlayerOffset.y >= 0.0f && localPlayerOffset.y <= 2.5f);
+                        (Mathf.Abs(localPlayerOffset.x) < 2.9f && Mathf.Abs(localPlayerOffset.z) < 2.9f && localPlayerOffset.y >= -0.4f && localPlayerOffset.y <= 3.6f);
 
                     if (playerOnRaft)
                     {
                         relPos = localPlayerOffset;
-                        relRot = Quaternion.Inverse(raft.transform.rotation) * playerBody.GetRotation();
-                        relVel = playerBody.GetVelocity() - body.GetVelocity();
+                        relRot = Quaternion.Inverse(prevRot) * playerBody.GetRotation();
+                        // Match against exact point velocity on the rotating raft so PlayerCharacterController.UpdateMovement()
+                        // does not detect a ground-frame velocity mismatch and trigger InitTumble().
+                        relVel = playerBody.GetVelocity() - body.GetPointVelocity(playerPos);
                     }
                 }
 
                 body.SetPosition(nextPos);
                 body.SetRotation(nextRot);
                 body.SetVelocity(worldVel);
+                body.SetAngularVelocity(worldAngVel);
                 Physics.SyncTransforms();
 
                 if (playerOnRaft && playerBody != null)
                 {
-                    playerBody.SetPosition(raft.transform.TransformPoint(relPos));
+                    _lastRemoteRaftCarryTime = Time.unscaledTime;
+                    Vector3 newPlayerPos = raft.transform.TransformPoint(relPos);
+                    playerBody.SetPosition(newPlayerPos);
                     playerBody.SetRotation(raft.transform.rotation * relRot);
-                    playerBody.SetVelocity(worldVel + relVel);
+                    playerBody.SetVelocity(body.GetPointVelocity(newPlayerPos) + relVel);
                     Physics.SyncTransforms();
                 }
             }
@@ -2237,10 +2339,35 @@ namespace OWDirectMP.Mod
 
         // ── Harmony Patches ────────────────────────────────────────────────────
 
+        private static bool ShouldSuppressRemoteRaftImpact(ImpactSensor? sensor, Collision? collision)
+        {
+            Transform? playerTf = Locator.GetPlayerTransform();
+            bool isPlayerSensor = sensor != null && playerTf != null &&
+                (sensor.transform == playerTf || sensor.transform.IsChildOf(playerTf));
+            if (!isPlayerSensor)
+                return false;
+
+            if (Time.unscaledTime - _lastRemoteRaftCarryTime < 0.75f)
+                return true;
+
+            if (collision != null)
+            {
+                Rigidbody? otherRb = collision.rigidbody != null ? collision.rigidbody : collision.collider?.attachedRigidbody;
+                if (otherRb != null)
+                {
+                    OWRigidbody? otherOwRb = otherRb.GetComponent<OWRigidbody>();
+                    if (otherOwRb != null && _remotelyDrivenRaftBodies.Contains(otherOwRb.GetInstanceID()))
+                        return true;
+                }
+            }
+
+            return false;
+        }
+
         [HarmonyPatch(typeof(ImpactSensor), "OnCollisionEnter")]
         private static class ImpactSensorCollisionPatch
         {
-            private static bool Prefix(ImpactSensor __instance)
+            private static bool Prefix(ImpactSensor __instance, Collision collision)
             {
                 if (_warpInvincibleTimer > 0f)
                     return false;
@@ -2252,6 +2379,8 @@ namespace OWDirectMP.Mod
                     if (shipBody != null && __instance != null && __instance.transform.IsChildOf(shipBody.transform))
                         return false;
                 }
+                if (ShouldSuppressRemoteRaftImpact(__instance, collision))
+                    return false;
                 return true;
             }
         }
@@ -2262,6 +2391,34 @@ namespace OWDirectMP.Mod
             private static bool Prefix(DeathType deathType)
             {
                 if (_warpInvincibleTimer > 0f && (deathType == DeathType.Impact || deathType == DeathType.Default || deathType == DeathType.Crushed))
+                    return false;
+                if (Time.unscaledTime - _lastRemoteRaftCarryTime < 0.75f &&
+                    (deathType == DeathType.Impact || deathType == DeathType.Crushed))
+                    return false;
+                return true;
+            }
+        }
+
+        [HarmonyPatch(typeof(PlayerAttachPoint), "Start")]
+        private static class PlayerAttachPointStartPatch
+        {
+            private static void Postfix(PlayerAttachPoint __instance)
+            {
+                // PlayerAttachPoint.Start() unconditionally sets enabled = false, which would break
+                // an attach point added at runtime if AttachPlayer() was called before its first Start().
+                if (__instance != null && __instance == _sharedShipAttachPoint && _isBuckledToShip)
+                {
+                    __instance.enabled = true;
+                }
+            }
+        }
+
+        [HarmonyPatch(typeof(OWRigidbody), nameof(OWRigidbody.AddLocalAcceleration), new[] { typeof(Vector3) })]
+        private static class OWRigidbodyAddLocalAccelPatch
+        {
+            private static bool Prefix(OWRigidbody __instance)
+            {
+                if (__instance != null && _remotelyDrivenRaftBodies.Contains(__instance.GetInstanceID()))
                     return false;
                 return true;
             }
@@ -2880,9 +3037,14 @@ namespace OWDirectMP.Mod
                 if (SingleLightSensorIlluminatedField == null)
                     return;
 
-                // If native code already detected illumination from local player, nothing to do
+                // Record whether native local light sources already lit this sensor before any remote proxy check.
+                int sensorId = __instance.GetInstanceID();
                 if ((bool)SingleLightSensorIlluminatedField.GetValue(__instance))
+                {
+                    _nativeSensorIlluminatedTime[sensorId] = Time.unscaledTime;
                     return;
+                }
+                _nativeSensorIlluminatedTime.Remove(sensorId);
 
                 bool detectFlash = SingleLightSensorDetectFlashlightField != null && (bool)SingleLightSensorDetectFlashlightField.GetValue(__instance);
                 bool detectLantern = SingleLightSensorDetectDreamLanternsField != null && (bool)SingleLightSensorDetectDreamLanternsField.GetValue(__instance);
