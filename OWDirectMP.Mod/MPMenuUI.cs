@@ -254,7 +254,7 @@ namespace OWDirectMP.Mod
                     if (_chatInput != null && _chatInput.isFocused)
                         SubmitChat();
                 }
-                else if (IsPassengerMode && kb[Key.Space].wasPressedThisFrame)
+                else if (IsPassengerMode && !_menuOpen && !OWTime.IsPaused() && !PlayerState.IsDead() && kb[Key.Space].wasPressedThisFrame)
                 {
                     OnExitPassengerShipClicked?.Invoke();
                 }
@@ -284,46 +284,58 @@ namespace OWDirectMP.Mod
             if (_menuPanel != null)
                 _menuPanel.SetActive(open);
 
-            if (open && !_inputModePushed)
+            if (open)
             {
                 try
                 {
-                    OWInput.ChangeInputMode(InputMode.KeyboardInput);
-                    _inputModePushed = true;
+                    if (!_inputModePushed)
+                    {
+                        if (SharedWorldManager.GetPendingInputMode() != InputMode.KeyboardInput)
+                            OWInput.ChangeInputMode(InputMode.KeyboardInput);
+                        _inputModePushed = true;
+                    }
                 }
                 catch { }
             }
-            else if (!open && _inputModePushed)
+            else
             {
-                try
+                _ipInput?.DeactivateInputField();
+                _portInput?.DeactivateInputField();
+                _nameInput?.DeactivateInputField();
+                _chatInput?.DeactivateInputField();
+
+                if (_inputModePushed || SharedWorldManager.GetPendingInputMode() == InputMode.KeyboardInput)
                 {
-                    // OWInput.GetInputMode() lags _pendingInputMode by 1 frame; inspect the stack head directly.
-                    for (int i = 0; i < 4; i++)
+                    try
                     {
-                        if (SharedWorldManager.GetPendingInputMode() == InputMode.KeyboardInput)
-                            OWInput.RestorePreviousInputs();
-                        else
-                            break;
-                    }
+                        // OWInput.GetInputMode() lags _pendingInputMode by 1 frame; inspect the stack head directly.
+                        for (int i = 0; i < 4; i++)
+                        {
+                            if (SharedWorldManager.GetPendingInputMode() == InputMode.KeyboardInput)
+                                OWInput.RestorePreviousInputs();
+                            else
+                                break;
+                        }
 
-                    InputMode pending = SharedWorldManager.GetPendingInputMode();
-                    if (pending == InputMode.KeyboardInput || pending == InputMode.Menu ||
-                        pending == InputMode.Rebinding || pending == InputMode.None)
-                    {
-                        OWInput.ChangeInputMode(PlayerState.AtFlightConsole() ? InputMode.ShipCockpit : InputMode.Character);
-                    }
+                        InputMode pending = SharedWorldManager.GetPendingInputMode();
+                        if (pending == InputMode.KeyboardInput || pending == InputMode.Menu ||
+                            pending == InputMode.Rebinding || pending == InputMode.None)
+                        {
+                            OWInput.ChangeInputMode(PlayerState.AtFlightConsole() ? InputMode.ShipCockpit : InputMode.Character);
+                        }
 
-                    SharedWorldManager.SyncCurrentInputModeWithPending();
-                    InputMode finalMode = SharedWorldManager.GetPendingInputMode();
-                    if (finalMode == InputMode.Character || finalMode == InputMode.ShipCockpit)
-                    {
-                        Cursor.lockState = CursorLockMode.Locked;
-                        Cursor.visible = false;
+                        SharedWorldManager.SyncCurrentInputModeWithPending();
+                        InputMode finalMode = SharedWorldManager.GetPendingInputMode();
+                        if (finalMode == InputMode.Character || finalMode == InputMode.ShipCockpit)
+                        {
+                            Cursor.lockState = CursorLockMode.Locked;
+                            Cursor.visible = false;
+                        }
                     }
+                    catch { }
                 }
-                catch { }
-                _inputModePushed = false;
 
+                _inputModePushed = false;
                 if (EventSystem.current != null)
                     EventSystem.current.SetSelectedGameObject(null);
             }

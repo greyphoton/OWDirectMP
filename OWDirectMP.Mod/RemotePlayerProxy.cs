@@ -73,6 +73,7 @@ namespace OWDirectMP.Mod
         private PlayerStateFlags _playerFlags;
         private Vector3 _smoothedAnimLocalVel;
         private RaftController? _mountedRaft;
+        private DreamRaftController? _mountedDreamRaft;
         private Vector3 _mountedRaftLocalPos;
         private Vector3 _mountedRaftTargetLocalPos;
         private Quaternion _mountedRaftLocalRot = Quaternion.identity;
@@ -104,6 +105,7 @@ namespace OWDirectMP.Mod
         public bool IsInShip => (_playerFlags & PlayerStateFlags.InShip) != 0;
         public bool IsAtFlightConsole => (_playerFlags & PlayerStateFlags.AtFlightConsole) != 0;
         public bool IsDead => (_playerFlags & PlayerStateFlags.IsDead) != 0;
+        public bool IsOnRaft => (_playerFlags & PlayerStateFlags.OnRaft) != 0 && !IsInShip && !IsAtFlightConsole && !IsDead && !IsPassengerOnShip;
         public bool FlashlightOn => (_playerFlags & PlayerStateFlags.FlashlightOn) != 0 && !IsInShip && !IsDead && _playerRoot != null && _playerRoot.activeSelf;
         public bool LanternFocused => (_playerFlags & PlayerStateFlags.LanternFocused) != 0 && !IsInShip && !IsDead && _playerRoot != null && _playerRoot.activeSelf;
         public Vector3 FlashlightPosition => _flashlight != null ? _flashlight.transform.position : (_playerRoot != null ? _playerRoot.transform.position : Vector3.zero);
@@ -394,33 +396,79 @@ namespace OWDirectMP.Mod
             }
         }
 
+        private void ClearMountedRaft()
+        {
+            _mountedRaft = null;
+            _mountedDreamRaft = null;
+        }
+
+        private bool HasActiveMountedRaft()
+        {
+            if (_mountedRaft != null)
+            {
+                if (!_mountedRaft.gameObject.activeInHierarchy || _mountedRaft.IsDockingOrDocked())
+                    return false;
+                OWRigidbody? rBody = _mountedRaft.GetBody();
+                return rBody != null && !rBody.IsSuspended();
+            }
+
+            if (_mountedDreamRaft != null)
+            {
+                if (!_mountedDreamRaft.gameObject.activeInHierarchy)
+                    return false;
+                OWRigidbody? drBody = SharedWorldManager.GetDreamRaftBody(_mountedDreamRaft);
+                return drBody != null && !drBody.IsSuspended();
+            }
+
+            return false;
+        }
+
+        private Transform? GetMountedRaftTransform()
+        {
+            if (_mountedRaft != null)
+                return _mountedRaft.transform;
+            if (_mountedDreamRaft != null)
+                return _mountedDreamRaft.transform;
+            return null;
+        }
+
+        private OWRigidbody? GetMountedRaftBody()
+        {
+            if (_mountedRaft != null)
+                return _mountedRaft.GetBody();
+            if (_mountedDreamRaft != null)
+                return SharedWorldManager.GetDreamRaftBody(_mountedDreamRaft);
+            return null;
+        }
+
         private void UpdateMountedRaftState()
         {
             bool onRaft = (_playerFlags & PlayerStateFlags.OnRaft) != 0;
             if (!onRaft || IsInShip || IsAtFlightConsole || IsDead || IsPassengerOnShip)
             {
-                _mountedRaft = null;
+                ClearMountedRaft();
                 return;
             }
 
             if (!AstroSyncHelper.TryToWorld(_playerRefBodyId, _playerTargetPos, _playerTargetRot, out Vector3 worldPos, out Quaternion worldRot))
             {
-                _mountedRaft = null;
+                ClearMountedRaft();
                 return;
             }
 
-            RaftController? matched = null;
+            RaftController? matchedRaft = null;
             if (SharedWorldManager.TryGetLocalPlayerRaft(out RaftController? localRaft, out _) &&
                 localRaft != null &&
+                localRaft.gameObject.activeInHierarchy &&
                 !localRaft.IsDockingOrDocked() &&
                 localRaft.GetBody() != null &&
                 !localRaft.GetBody().IsSuspended())
             {
                 if ((localRaft.transform.position - worldPos).sqrMagnitude < 64f) // within 8m
-                    matched = localRaft;
+                    matchedRaft = localRaft;
             }
 
-            if (matched == null)
+            if (matchedRaft == null)
             {
                 float bestDistSq = 64f; // within 8m
                 foreach (var raft in SharedWorldManager.GetActiveRafts())
@@ -436,12 +484,50 @@ namespace OWDirectMP.Mod
                     if (dSq < bestDistSq)
                     {
                         bestDistSq = dSq;
-                        matched = raft;
+                        matchedRaft = raft;
                     }
                 }
             }
 
-            if (matched != null)
+            DreamRaftController? matchedDreamRaft = null;
+            if (matchedRaft == null)
+            {
+                if (SharedWorldManager.TryGetLocalPlayerDreamRaft(out DreamRaftController? localDreamRaft, out _) &&
+                    localDreamRaft != null &&
+                    localDreamRaft.gameObject.activeInHierarchy)
+                {
+                    OWRigidbody? drBody = SharedWorldManager.GetDreamRaftBody(localDreamRaft);
+                    if (drBody != null && !drBody.IsSuspended() && (localDreamRaft.transform.position - worldPos).sqrMagnitude < 64f)
+                        matchedDreamRaft = localDreamRaft;
+                }
+
+                if (matchedDreamRaft == null)
+                {
+                    float bestDreamDistSq = 64f; // within 8m
+                    foreach (var dRaft in SharedWorldManager.GetActiveDreamRafts())
+                    {
+                        if (dRaft == null || !dRaft.gameObject.activeInHierarchy)
+                            continue;
+
+                        OWRigidbody? drBody = SharedWorldManager.GetDreamRaftBody(dRaft);
+                        if (drBody == null || drBody.IsSuspended())
+                            continue;
+
+                        float dSq = (dRaft.transform.position - worldPos).sqrMagnitude;
+                        if (dSq < bestDreamDistSq)
+                        {
+                            bestDreamDistSq = dSq;
+                            matchedDreamRaft = dRaft;
+                        }
+                    }
+                }
+            }
+
+            Transform? matchedTransform = matchedRaft != null
+                ? matchedRaft.transform
+                : (matchedDreamRaft != null ? matchedDreamRaft.transform : null);
+
+            if (matchedTransform != null)
             {
                 Vector3 rawOffset = _playerTargetVel;
                 Vector3 raftOffset;
@@ -458,18 +544,19 @@ namespace OWDirectMP.Mod
                 }
                 else
                 {
-                    Vector3 fallbackLocal = matched.transform.InverseTransformPoint(worldPos);
+                    Vector3 fallbackLocal = matchedTransform.InverseTransformPoint(worldPos);
                     raftOffset = new Vector3(
                         Mathf.Clamp(fallbackLocal.x, -2.3f, 2.3f),
                         Mathf.Clamp(fallbackLocal.y, 0.2f, 2.3f),
                         Mathf.Clamp(fallbackLocal.z, -2.3f, 2.3f));
                 }
 
-                Quaternion matchedLocalRot = Quaternion.Inverse(matched.transform.rotation) * worldRot;
+                Quaternion matchedLocalRot = Quaternion.Inverse(matchedTransform.rotation) * worldRot;
 
-                if (_mountedRaft != matched)
+                if (_mountedRaft != matchedRaft || _mountedDreamRaft != matchedDreamRaft)
                 {
-                    _mountedRaft = matched;
+                    _mountedRaft = matchedRaft;
+                    _mountedDreamRaft = matchedDreamRaft;
                     _mountedRaftLocalPos = raftOffset;
                     _mountedRaftLocalRot = matchedLocalRot;
                 }
@@ -478,7 +565,7 @@ namespace OWDirectMP.Mod
             }
             else
             {
-                _mountedRaft = null;
+                ClearMountedRaft();
             }
         }
 
@@ -507,8 +594,11 @@ namespace OWDirectMP.Mod
         {
             if ((IsInShip || IsAtFlightConsole || IsPassengerOnShip) && Locator.GetShipBody() != null)
                 return Locator.GetShipBody().GetVelocity();
-            if (_mountedRaft != null && _mountedRaft.GetBody() != null)
-                return _mountedRaft.GetBody().GetVelocity();
+            OWRigidbody? mountedBody = GetMountedRaftBody();
+            if (mountedBody != null)
+                return mountedBody.GetVelocity();
+            if ((_playerFlags & PlayerStateFlags.OnRaft) != 0)
+                return Vector3.zero;
 
             var refBody = AstroSyncHelper.ResolveReference(_playerRefBodyId);
             if (refBody != null)
@@ -605,17 +695,18 @@ namespace OWDirectMP.Mod
                     hasWorldPose = true;
                     skipGroundAdjust = true;
                 }
-                else if (_mountedRaft != null && _mountedRaft.gameObject.activeInHierarchy && !_mountedRaft.IsDockingOrDocked())
+                else if (HasActiveMountedRaft())
                 {
+                    Transform mountedTf = GetMountedRaftTransform()!;
                     float raftLerpT = Mathf.Clamp01(dt * 15f);
                     _mountedRaftLocalPos = Vector3.Lerp(_mountedRaftLocalPos, _mountedRaftTargetLocalPos, raftLerpT);
                     _mountedRaftLocalRot = Quaternion.Slerp(_mountedRaftLocalRot, _mountedRaftTargetLocalRot, raftLerpT);
 
-                    Vector3 candidateWorldPos = _mountedRaft.transform.TransformPoint(_mountedRaftLocalPos);
+                    Vector3 candidateWorldPos = mountedTf.TransformPoint(_mountedRaftLocalPos);
                     if (AstroSyncHelper.TryToWorld(_playerRefBodyId, _playerTargetPos, _playerTargetRot, out Vector3 trueWorldPos, out _) &&
                         (candidateWorldPos - trueWorldPos).sqrMagnitude > 36f)
                     {
-                        _mountedRaft = null;
+                        ClearMountedRaft();
                         _playerCurrPos = Vector3.Lerp(_playerCurrPos, _playerTargetPos, t);
                         _playerCurrRot = Quaternion.Slerp(_playerCurrRot, _playerTargetRot, t);
                         hasWorldPose = AstroSyncHelper.TryToWorld(_playerRefBodyId, _playerCurrPos, _playerCurrRot, out worldPos, out worldRot);
@@ -623,14 +714,14 @@ namespace OWDirectMP.Mod
                     else
                     {
                         worldPos = candidateWorldPos;
-                        worldRot = _mountedRaft.transform.rotation * _mountedRaftLocalRot;
+                        worldRot = mountedTf.rotation * _mountedRaftLocalRot;
                         hasWorldPose = true;
                         skipGroundAdjust = true;
                     }
                 }
                 else
                 {
-                    _mountedRaft = null;
+                    ClearMountedRaft();
                     _playerCurrPos = Vector3.Lerp(_playerCurrPos, _playerTargetPos, t);
                     _playerCurrRot = Quaternion.Slerp(_playerCurrRot, _playerTargetRot, t);
 
@@ -771,19 +862,20 @@ namespace OWDirectMP.Mod
                     _playerRoot.transform.SetPositionAndRotation(shipTf.TransformPoint(_mountedShipLocalPos), shipTf.rotation * _mountedShipLocalRot);
                 }
             }
-            else if (_mountedRaft != null && _mountedRaft.gameObject.activeInHierarchy && !_mountedRaft.IsDockingOrDocked())
+            else if (HasActiveMountedRaft())
             {
-                Vector3 candidateWorldPos = _mountedRaft.transform.TransformPoint(_mountedRaftLocalPos);
+                Transform mountedTf = GetMountedRaftTransform()!;
+                Vector3 candidateWorldPos = mountedTf.TransformPoint(_mountedRaftLocalPos);
                 if (!AstroSyncHelper.TryToWorld(_playerRefBodyId, _playerTargetPos, _playerTargetRot, out Vector3 trueWorldPos, out _) ||
                     (candidateWorldPos - trueWorldPos).sqrMagnitude <= 36f)
                 {
                     _playerRoot.transform.SetPositionAndRotation(
                         candidateWorldPos,
-                        _mountedRaft.transform.rotation * _mountedRaftLocalRot);
+                        mountedTf.rotation * _mountedRaftLocalRot);
                 }
                 else
                 {
-                    _mountedRaft = null;
+                    ClearMountedRaft();
                 }
             }
 
@@ -810,11 +902,17 @@ namespace OWDirectMP.Mod
                     bodyLocalVel = _playerRoot.transform.InverseTransformDirection(worldDeltaVel);
                 }
             }
-            else if (_mountedRaft != null && _mountedRaft.gameObject.activeInHierarchy)
+            else if (HasActiveMountedRaft())
             {
-                Vector3 raftDeltaVel = _mountedRaft.transform.TransformDirection(
+                Transform mountedTf = GetMountedRaftTransform()!;
+                Vector3 raftDeltaVel = mountedTf.TransformDirection(
                     (_mountedRaftTargetLocalPos - _mountedRaftLocalPos) / Mathf.Max(dt, 0.001f));
                 bodyLocalVel = _playerRoot.transform.InverseTransformDirection(raftDeltaVel);
+            }
+            else if ((_playerFlags & PlayerStateFlags.OnRaft) != 0)
+            {
+                // When OnRaft is flagged, _playerTargetVel carries the raft-local offset rather than world velocity.
+                bodyLocalVel = Vector3.zero;
             }
             else
             {

@@ -650,31 +650,97 @@ namespace OWDirectMP.Mod
         {
             try
             {
+                if (PlayerState.UsingShipComputer())
+                {
+                    var shipLogUsingField = AccessTools.Field(typeof(ShipLogController), "_usingShipLog");
+                    var exitShipLogMethod = AccessTools.Method(typeof(ShipLogController), "ExitShipComputer");
+                    foreach (var log in UnityEngine.Object.FindObjectsOfType<ShipLogController>())
+                    {
+                        if (log != null && (shipLogUsingField == null || (bool)shipLogUsingField.GetValue(log)))
+                        {
+                            try { exitShipLogMethod?.Invoke(log, null); } catch { }
+                        }
+                    }
+                }
+
+                if (PlayerState.InMapView())
+                {
+                    var exitMapViewMethod = AccessTools.Method(typeof(MapController), "ExitMapView");
+                    foreach (var map in UnityEngine.Object.FindObjectsOfType<MapController>())
+                    {
+                        if (map != null)
+                        {
+                            try { exitMapViewMethod?.Invoke(map, null); } catch { }
+                        }
+                    }
+                }
+
+                var cfRoastingField = AccessTools.Field(typeof(Campfire), "_isPlayerRoasting");
+                var cfSleepingField = AccessTools.Field(typeof(Campfire), "_isPlayerSleeping");
+                var cfFastFwdField = AccessTools.Field(typeof(Campfire), "_isTimeFastForwarding");
+                foreach (var cf in UnityEngine.Object.FindObjectsOfType<Campfire>())
+                {
+                    if (cf == null)
+                        continue;
+                    try
+                    {
+                        if (cfFastFwdField != null && (bool)cfFastFwdField.GetValue(cf))
+                            AccessTools.Method(typeof(Campfire), "StopFastForwarding")?.Invoke(cf, null);
+                        if (cfSleepingField != null && (bool)cfSleepingField.GetValue(cf))
+                            AccessTools.Method(typeof(Campfire), "StopSleeping", new[] { typeof(bool) })?.Invoke(cf, new object[] { true });
+                        if (cfRoastingField != null && (bool)cfRoastingField.GetValue(cf))
+                            AccessTools.Method(typeof(Campfire), "StopRoasting")?.Invoke(cf, null);
+                    }
+                    catch { }
+                }
+
+                if (OWInput.IsInputMode(InputMode.StationaryProbeLauncher))
+                {
+                    foreach (var launcher in UnityEngine.Object.FindObjectsOfType<StationaryProbeLauncher>())
+                    {
+                        if (launcher != null)
+                        {
+                            try { AccessTools.Method(typeof(StationaryProbeLauncher), "FinishExitSequence")?.Invoke(launcher, null); } catch { }
+                        }
+                    }
+                }
+
                 var cockpit = Locator.GetShipTransform()?.GetComponentInChildren<ShipCockpitController>();
-                if (cockpit != null && (PlayerState.AtFlightConsole() || cockpit.enabled))
+                if (cockpit != null)
                 {
-                    typeof(ShipCockpitController).GetMethod("ExitFlightConsole", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public)?.Invoke(cockpit, null);
-                    // Complete immediately so the 0.2s delayed CompleteExitFlightConsole doesn't fire post-warp or detach passenger buckle later
-                    typeof(ShipCockpitController).GetMethod("CompleteExitFlightConsole", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public)?.Invoke(cockpit, null);
-                    cockpit.enabled = false;
+                    if (PlayerState.AtFlightConsole())
+                    {
+                        AccessTools.Method(typeof(ShipCockpitController), "ExitFlightConsole")?.Invoke(cockpit, null);
+                    }
+                    if (PlayerState.AtFlightConsole() || cockpit.enabled)
+                    {
+                        // Complete immediately so delayed CompleteExitFlightConsole doesn't fire post-warp or detach buckle later.
+                        AccessTools.Method(typeof(ShipCockpitController), "CompleteExitFlightConsole")?.Invoke(cockpit, null);
+                        cockpit.enabled = false;
+                    }
                 }
 
-                Transform? playerTf = Locator.GetPlayerTransform();
-                var attachPoint = playerTf?.GetComponentInParent<PlayerAttachPoint>();
-                if (attachPoint != null && attachPoint.enabled)
+                // Detach from any active external PlayerAttachPoint (benches, elevators, cockpits, campfires, shiplog, etc.)
+                var sharedAttach = SharedWorldManager.SharedShipAttachPoint;
+                foreach (var ap in UnityEngine.Object.FindObjectsOfType<PlayerAttachPoint>())
                 {
-                    attachPoint.DetachPlayer();
+                    if (ap != null && ap.enabled && ap != sharedAttach)
+                    {
+                        try { ap.DetachPlayer(); } catch { }
+                        ap.enabled = false;
+                    }
                 }
 
-                // Reset internal ship state flags so HighSpeedImpactSensor doesn't kill player post-warp
+                // Reset internal ship/attach flags so HighSpeedImpactSensor doesn't kill player post-warp
                 SharedWorldManager.UnbuckleFromSharedShip();
+                Transform? playerTf = Locator.GetPlayerTransform();
                 if (playerTf != null && playerTf.parent != null)
                     playerTf.SetParent(null);
                 Locator.GetPlayerBody()?.MakeNonKinematic();
 
-                typeof(PlayerState).GetField("_insideShip", BindingFlags.NonPublic | BindingFlags.Static)?.SetValue(null, false);
-                typeof(PlayerState).GetField("_atFlightConsole", BindingFlags.NonPublic | BindingFlags.Static)?.SetValue(null, false);
-                typeof(PlayerState).GetField("_isAttached", BindingFlags.NonPublic | BindingFlags.Static)?.SetValue(null, false);
+                AccessTools.Field(typeof(PlayerState), "_insideShip")?.SetValue(null, false);
+                AccessTools.Field(typeof(PlayerState), "_atFlightConsole")?.SetValue(null, false);
+                AccessTools.Field(typeof(PlayerState), "_isAttached")?.SetValue(null, false);
 
                 SharedWorldManager.EnsureGameplayInputAndCameraReady(restoreCharacterMovement: true);
             }
