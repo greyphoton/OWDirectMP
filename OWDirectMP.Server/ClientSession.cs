@@ -17,6 +17,7 @@ public sealed class ClientSession : IAsyncDisposable
     public uint PlayerId { get; }
     public string PlayerName { get; private set; } = string.Empty;
     public bool IsJoined { get; private set; }
+    public bool IsDead { get; private set; }
     public EndPoint? RemoteEndPoint => _client.Client.RemoteEndPoint;
     public DateTime LastSeenUtc { get; private set; } = DateTime.UtcNow;
 
@@ -38,8 +39,11 @@ public sealed class ClientSession : IAsyncDisposable
     {
         PlayerName = playerName;
         IsJoined = true;
+        IsDead = false;
         Touch();
     }
+
+    public void SetDead(bool isDead) => IsDead = isDead;
 
     public void Touch() => LastSeenUtc = DateTime.UtcNow;
 

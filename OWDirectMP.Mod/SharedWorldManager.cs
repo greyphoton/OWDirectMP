@@ -54,6 +54,21 @@ namespace OWDirectMP.Mod
         private static readonly Dictionary<string, SarcophagusController> _sarcophagi = new Dictionary<string, SarcophagusController>(StringComparer.Ordinal);
         private static readonly Dictionary<string, EclipseCodeController3> _eclipseCodes = new Dictionary<string, EclipseCodeController3>(StringComparer.Ordinal);
         private static readonly Dictionary<string, RotaryDial> _rotaryDials = new Dictionary<string, RotaryDial>(StringComparer.Ordinal);
+        private static readonly Dictionary<string, GhostBrain> _ghostBrains = new Dictionary<string, GhostBrain>(StringComparer.Ordinal);
+        private static readonly Dictionary<string, RemoteGhostState> _remoteGhostStates = new Dictionary<string, RemoteGhostState>(StringComparer.Ordinal);
+        private static readonly Dictionary<string, float> _recentRemoteApplyTimes = new Dictionary<string, float>(StringComparer.Ordinal);
+        private static readonly Dictionary<string, (int State, float Time)> _recentLocalSendTimes = new Dictionary<string, (int, float)>(StringComparer.Ordinal);
+
+        private sealed class RemoteGhostState
+        {
+            public GhostSyncPacket Packet = null!;
+            public float LastReceiveTime;
+            public Vector3 SmoothedPos;
+            public Quaternion SmoothedRot = Quaternion.identity;
+            public bool HasSmoothed;
+            public int LastAnimActionState = -1;
+            public bool LastGrabbing;
+        }
 
         // Persistent loop state (re-applied if local player dies & respawns mid-session)
         private static readonly Dictionary<string, WorldObjectStatePacket> _knownWorldStates = new Dictionary<string, WorldObjectStatePacket>(StringComparer.Ordinal);
@@ -98,6 +113,16 @@ namespace OWDirectMP.Mod
 
         private static readonly MethodInfo? HatchOpenMethod = AccessTools.Method(typeof(HatchController), "OpenHatch");
         private static readonly MethodInfo? HatchCloseMethod = AccessTools.Method(typeof(HatchController), "CloseHatch");
+        private static readonly FieldInfo? HatchObjectField = AccessTools.Field(typeof(HatchController), "_hatchObject");
+        private static readonly FieldInfo? HatchTransformField = AccessTools.Field(typeof(HatchController), "_hatch");
+        private static readonly FieldInfo? HatchOpenTimeField = AccessTools.Field(typeof(HatchController), "_hatchOpenTime");
+        private static readonly FieldInfo? HatchOpeningField = AccessTools.Field(typeof(HatchController), "_hatchOpening");
+        private static readonly FieldInfo? HatchClosingField = AccessTools.Field(typeof(HatchController), "_hatchClosing");
+        private static readonly FieldInfo? HatchTimeSinceRotField = AccessTools.Field(typeof(HatchController), "_timeSinceRotation");
+        private static readonly FieldInfo? HatchClosedQuatField = AccessTools.Field(typeof(HatchController), "_hatchClosedQuaternion");
+        private static readonly FieldInfo? HatchOpenedQuatField = AccessTools.Field(typeof(HatchController), "_hatchOpenedQuaternion");
+        private static readonly FieldInfo? HatchInteractVolField = AccessTools.Field(typeof(HatchController), "_interactVolume");
+        private static readonly FieldInfo? InteractReceiverOwColliderField = AccessTools.Field(typeof(InteractReceiver), "_owCollider");
 
         private static readonly MethodInfo? GhostElevCallUp = AccessTools.Method(typeof(AbstractGhostElevatorInterface), "CallOnUpEvent");
         private static readonly MethodInfo? GhostElevCallDown = AccessTools.Method(typeof(AbstractGhostElevatorInterface), "CallOnDownEvent");
@@ -259,6 +284,31 @@ namespace OWDirectMP.Mod
         private static readonly MethodInfo? AlignPlayerForceCheckMethod = AccessTools.Method(typeof(AlignPlayerWithForce), "CheckAlignmentRequirements");
         private static readonly MethodInfo? AlignPlayerForceInitMethod = AccessTools.Method(typeof(AlignPlayerWithForce), "InitAlignment");
 
+        private static readonly FieldInfo? DeathMgrIsDyingField = AccessTools.Field(typeof(DeathManager), "_isDying");
+        private static readonly FieldInfo? DeathMgrIsDeadField = AccessTools.Field(typeof(DeathManager), "_isDead");
+        private static readonly FieldInfo? DeathMgrDeathTypeField = AccessTools.Field(typeof(DeathManager), "_deathType");
+        private static readonly FieldInfo? DeathMgrResurrectDelayField = AccessTools.Field(typeof(DeathManager), "_resurrectAfterDelay");
+        private static readonly MethodInfo? DeathMgrCheckDreamWakeMethod = AccessTools.Method(typeof(DeathManager), "CheckShouldWakeInDreamWorld");
+        private static readonly MethodInfo? CamEffectResetDeathMethod = AccessTools.Method(typeof(PlayerCameraEffectController), "ResetDeathSequence");
+        private static readonly FieldInfo? PlayerStateIsDeadField = AccessTools.Field(typeof(PlayerState), "_isDead");
+        private static readonly FieldInfo? PauseListenerLockCountField = AccessTools.Field(typeof(PauseCommandListener), "_pauseCommandLockCount");
+        private static readonly FieldInfo? VisorCrackedField = AccessTools.Field(typeof(VisorEffectController), "_cracked");
+        private static readonly FieldInfo? VisorCrackRendererField = AccessTools.Field(typeof(VisorEffectController), "_crackEffectRenderer");
+        private static readonly FieldInfo? SuitContainsField = AccessTools.Field(typeof(SuitPickupVolume), "_containsSuit");
+        private static readonly FieldInfo? SuitGeometryField = AccessTools.Field(typeof(SuitPickupVolume), "_suitGeometry");
+        private static readonly FieldInfo? SuitToolGeometryField = AccessTools.Field(typeof(SuitPickupVolume), "_toolGeometry");
+        private static readonly FieldInfo? SuitOwColliderField = AccessTools.Field(typeof(SuitPickupVolume), "_suitOWCollider");
+        private static readonly FieldInfo? SuitInteractVolField = AccessTools.Field(typeof(SuitPickupVolume), "_interactVolume");
+        private static readonly FieldInfo? SuitPickupCmdIdxField = AccessTools.Field(typeof(SuitPickupVolume), "_pickupSuitCommandIndex");
+
+        private static readonly FieldInfo? GhostBrainControllerField = AccessTools.Field(typeof(GhostBrain), "_controller");
+        private static readonly FieldInfo? GhostBrainDataField = AccessTools.Field(typeof(GhostBrain), "_data");
+        private static readonly FieldInfo? GhostBrainEffectsField = AccessTools.Field(typeof(GhostBrain), "_effects");
+        private static readonly FieldInfo? GhostControllerVelField = AccessTools.Field(typeof(GhostController), "_velocity");
+        private static readonly FieldInfo? GhostControllerLanternField = AccessTools.Field(typeof(GhostController), "_lantern");
+        private static readonly FieldInfo? GhostControllerGrabField = AccessTools.Field(typeof(GhostController), "_grabController");
+        private static readonly FieldInfo? GhostGrabPlayerAttachedField = AccessTools.Field(typeof(GhostGrabController), "_playerAttached");
+
         private static readonly List<NomaiInterfaceSlot> _subscribedSlots = new List<NomaiInterfaceSlot>();
         private static readonly List<AbstractGhostDoorInterface> _subscribedGhostDoors = new List<AbstractGhostDoorInterface>();
 
@@ -272,6 +322,7 @@ namespace OWDirectMP.Mod
         private static bool _harmonyApplied;
         private static bool _cachesBuilt;
         private static float _warpInvincibleTimer;
+        private static float _shipInvincibleTimer;
         private static float _inputFadeRestoreTimer;
         private static bool _suppressBlowOutAudio;
 
@@ -284,14 +335,24 @@ namespace OWDirectMP.Mod
 
         public static uint LocalPlayerId { get; set; }
         public static bool SuppressNetworkSend { get; private set; }
+        public static bool IsLocalSpectating { get; set; }
+        public static bool IsSharedLoopRestarting { get; set; }
         public static bool IsRemotePlayerPilotingShip => _remoteShipPacket != null && (Time.unscaledTime - _lastRemoteShipTime < 0.65f);
         public static bool IsBuckledToSharedShip => _isBuckledToShip && _sharedShipAttachPoint != null && PlayerState.IsAttached();
         public static PlayerAttachPoint? SharedShipAttachPoint => _sharedShipAttachPoint;
 
+        public static Func<DeathManager, bool>? ShouldInterceptSoloDeath;
+        public static Action? OnSoloDeathIntercepted;
         public static event Action<string>? OnLocalFactRevealed;
         public static event Action<WorldObjectStatePacket>? OnLocalWorldObjectChanged;
         public static event Action<ItemSocketSyncPacket>? OnLocalItemSocketChanged;
         public static event Action? OnLocalLoopRestarted;
+
+        public static void SuppressShipImpactDamage(float duration = 2.0f)
+        {
+            if (duration > _shipInvincibleTimer)
+                _shipInvincibleTimer = duration;
+        }
 
         public static void SetWarpInvincible(float seconds)
         {
@@ -305,6 +366,12 @@ namespace OWDirectMP.Mod
                 _warpInvincibleTimer -= dt;
                 if (_warpInvincibleTimer < 0f)
                     _warpInvincibleTimer = 0f;
+            }
+            if (_shipInvincibleTimer > 0f)
+            {
+                _shipInvincibleTimer -= dt;
+                if (_shipInvincibleTimer < 0f)
+                    _shipInvincibleTimer = 0f;
             }
 
             if (_inputFadeRestoreTimer > 0f)
@@ -341,9 +408,219 @@ namespace OWDirectMP.Mod
         {
             if (shipBody == null || !shipBody.IsSuspended())
                 return;
+            SuppressShipImpactDamage(2.0f);
             try
             {
                 OWRigidbodyUnsuspendImmediateMethod?.Invoke(shipBody, new object[] { false });
+            }
+            catch { }
+        }
+
+        public static bool CheckShouldWakeInDreamWorld(DeathManager? dm)
+        {
+            if (dm == null || DeathMgrCheckDreamWakeMethod == null)
+                return false;
+            try
+            {
+                return (bool)DeathMgrCheckDreamWakeMethod.Invoke(dm, null);
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        public static void PrepareSpectatorState()
+        {
+            IsLocalSpectating = true;
+            try
+            {
+                DeathManager? dm = Object.FindObjectOfType<DeathManager>();
+                if (dm != null)
+                {
+                    DeathMgrIsDyingField?.SetValue(dm, false);
+                    DeathMgrIsDeadField?.SetValue(dm, false);
+                    dm.enabled = false;
+                }
+
+                var pauseListener = Locator.GetPauseCommandListener();
+                if (pauseListener != null)
+                {
+                    PauseListenerLockCountField?.SetValue(pauseListener, 0);
+                    pauseListener.enabled = false;
+                }
+
+                AudioListener.volume = 1f;
+
+                OWCamera? playerCam = Locator.GetPlayerCamera();
+                if (playerCam != null)
+                {
+                    var fx = playerCam.GetComponent<PlayerCameraEffectController>();
+                    if (fx != null)
+                    {
+                        try { CamEffectResetDeathMethod?.Invoke(fx, null); } catch { }
+                        fx.OpenEyes(0.15f, true);
+                    }
+                    if (playerCam.mainCamera != null)
+                        playerCam.mainCamera.enabled = false;
+                }
+            }
+            catch { }
+        }
+
+        public static void ResetLocalDeathStateForRestart()
+        {
+            IsLocalSpectating = false;
+            try
+            {
+                DeathManager? dm = Object.FindObjectOfType<DeathManager>();
+                if (dm != null)
+                {
+                    DeathMgrIsDyingField?.SetValue(dm, false);
+                    DeathMgrIsDeadField?.SetValue(dm, false);
+                    DeathMgrDeathTypeField?.SetValue(dm, DeathType.Default);
+                    DeathMgrResurrectDelayField?.SetValue(dm, false);
+                    dm.enabled = false;
+                }
+                PlayerStateIsDeadField?.SetValue(null, false);
+
+                var pauseListener = Locator.GetPauseCommandListener();
+                if (pauseListener != null)
+                {
+                    PauseListenerLockCountField?.SetValue(pauseListener, 0);
+                    pauseListener.enabled = false;
+                }
+
+                AudioListener.volume = 1f;
+            }
+            catch { }
+        }
+
+        public static bool ResetLocalDeathAndRespawnInShip(Vector3 shipFallbackWorldPos, Quaternion shipFallbackWorldRot)
+        {
+            OWRigidbody? playerBody = Locator.GetPlayerBody();
+            if (playerBody == null)
+                return false;
+
+            IsLocalSpectating = false;
+            SuppressShipImpactDamage(3.0f);
+            SetWarpInvincible(3.0f);
+
+            try
+            {
+                DeathManager? dm = Object.FindObjectOfType<DeathManager>();
+                if (dm != null)
+                {
+                    DeathMgrIsDyingField?.SetValue(dm, false);
+                    DeathMgrIsDeadField?.SetValue(dm, false);
+                    DeathMgrDeathTypeField?.SetValue(dm, DeathType.Default);
+                    DeathMgrResurrectDelayField?.SetValue(dm, false);
+                    dm.enabled = false;
+                }
+
+                PlayerStateIsDeadField?.SetValue(null, false);
+
+                var pauseListener = Locator.GetPauseCommandListener();
+                if (pauseListener != null)
+                {
+                    PauseListenerLockCountField?.SetValue(pauseListener, 0);
+                    pauseListener.enabled = false;
+                }
+
+                AudioListener.volume = 1f;
+
+                HUDCanvas? hud = Object.FindObjectOfType<HUDCanvas>();
+                if (hud != null)
+                    hud.enabled = true;
+
+                VisorEffectController? visor = Object.FindObjectOfType<VisorEffectController>();
+                if (visor != null)
+                {
+                    VisorCrackedField?.SetValue(visor, false);
+                    if (VisorCrackRendererField?.GetValue(visor) is Renderer crackRend)
+                        crackRend.enabled = false;
+                }
+
+                OWCamera? playerCam = Locator.GetPlayerCamera();
+                if (playerCam != null)
+                {
+                    var fx = playerCam.GetComponent<PlayerCameraEffectController>();
+                    if (fx != null)
+                    {
+                        try { CamEffectResetDeathMethod?.Invoke(fx, null); } catch { }
+                        fx.OpenEyes(0.45f, true);
+                    }
+                }
+
+                GlobalMessenger.FireEvent("PlayerResurrection");
+
+                var resources = playerBody.GetComponent<PlayerResources>() ?? Locator.GetPlayerTransform()?.GetComponent<PlayerResources>();
+                resources?.DebugRefillResources();
+
+                // Teleport inside the shared ship cabin
+                OWRigidbody? shipBody = Locator.GetShipBody();
+                Transform? shipTf = Locator.GetShipTransform();
+                if (shipBody != null && shipTf != null)
+                {
+                    EnsureShipUnsuspended(shipBody);
+                    if (shipFallbackWorldPos.sqrMagnitude > 0.01f &&
+                        (shipBody.GetPosition() - shipFallbackWorldPos).sqrMagnitude > 64f &&
+                        !IsRemotePlayerPilotingShip)
+                    {
+                        shipBody.SetPosition(shipFallbackWorldPos);
+                        shipBody.SetRotation(shipFallbackWorldRot);
+                        Physics.SyncTransforms();
+                    }
+
+                    Vector3 cabinPos = shipTf.TransformPoint(new Vector3(0f, 0.85f, -1.25f));
+                    Quaternion cabinRot = shipTf.rotation;
+                    playerBody.SetPosition(cabinPos);
+                    playerBody.SetRotation(cabinRot);
+                    playerBody.SetVelocity(shipBody.GetPointVelocity(cabinPos));
+                    Physics.SyncTransforms();
+
+                    RestoreShipSuitAvailable(shipTf);
+                }
+
+                EnsureGameplayInputAndCameraReady(true);
+                return true;
+            }
+            catch
+            {
+                EnsureGameplayInputAndCameraReady(true);
+                return false;
+            }
+        }
+
+        private static void RestoreShipSuitAvailable(Transform shipTf)
+        {
+            try
+            {
+                PlayerSpacesuit? suit = Locator.GetPlayerSuit();
+                if (suit != null && suit.IsWearingSuit(false))
+                    suit.RemoveSuit(true);
+
+                foreach (var spv in shipTf.GetComponentsInChildren<SuitPickupVolume>(true))
+                {
+                    if (spv == null) continue;
+                    SuitContainsField?.SetValue(spv, true);
+                    if (SuitGeometryField?.GetValue(spv) is GameObject suitGeo)
+                        suitGeo.SetActive(true);
+                    if (SuitToolGeometryField?.GetValue(spv) is GameObject[] tools)
+                    {
+                        for (int i = 0; i < tools.Length; i++)
+                            tools[i]?.SetActive(true);
+                    }
+                    if (SuitOwColliderField?.GetValue(spv) is OWCollider owc)
+                        owc.SetActivation(true);
+                    if (SuitInteractVolField?.GetValue(spv) is MultipleInteractionVolume miv)
+                    {
+                        int cmdIdx = SuitPickupCmdIdxField != null ? (int)SuitPickupCmdIdxField.GetValue(spv) : 0;
+                        miv.ChangePrompt((UITextType)275, cmdIdx);
+                        miv.EnableSingleInteraction(true, cmdIdx);
+                        miv.ResetInteraction();
+                    }
+                }
             }
             catch { }
         }
@@ -377,6 +654,9 @@ namespace OWDirectMP.Mod
             _knownWorldStates.Clear();
             _knownSocketStates.Clear();
             _remoteRaftStates.Clear();
+            _remoteGhostStates.Clear();
+            _recentRemoteApplyTimes.Clear();
+            _recentLocalSendTimes.Clear();
             _localOwnedRaftPaths.Clear();
             _recentlySyncedRaftBodies.Clear();
             _remotelyDrivenRaftBodies.Clear();
@@ -386,6 +666,10 @@ namespace OWDirectMP.Mod
             _shipForcesDisabled = false;
             _isBuckledToShip = false;
             _sharedShipAttachPoint = null;
+            _shipInvincibleTimer = 0f;
+            IsLocalSpectating = false;
+            IsSharedLoopRestarting = false;
+            RemotePlayerProxy.ClearLightPresets();
         }
 
         public static PlayerAttachPoint? EnsureSharedShipAttachPoint()
@@ -712,6 +996,9 @@ namespace OWDirectMP.Mod
             if (pkt == null || PlayerState.AtFlightConsole())
                 return;
 
+            if (_remoteShipPacket == null || (Time.unscaledTime - _lastRemoteShipTime) > 0.65f)
+                SuppressShipImpactDamage(2.0f);
+
             _remoteShipPacket = pkt;
             _lastRemoteShipTime = Time.unscaledTime;
         }
@@ -767,7 +1054,8 @@ namespace OWDirectMP.Mod
                 lr = Quaternion.identity;
             Vector3 lv = new Vector3(_remoteShipPacket.Velocity.X, _remoteShipPacket.Velocity.Y, _remoteShipPacket.Velocity.Z);
 
-            float age = Mathf.Clamp(Time.unscaledTime - _lastRemoteShipTime, 0f, 0.12f);
+            float ts = Time.timeScale <= 0.001f ? 0f : Mathf.Max(Time.timeScale, 0f);
+            float age = Mathf.Clamp(Time.unscaledTime - _lastRemoteShipTime, 0f, 0.12f) * ts;
             Vector3 extrapolatedLocalPos = lp + lv * age;
 
             if (!AstroSyncHelper.TryToWorld(_remoteShipPacket.RefBodyId, extrapolatedLocalPos, lr, out Vector3 targetPos, out Quaternion worldRot))
@@ -776,6 +1064,8 @@ namespace OWDirectMP.Mod
             Vector3 worldVel = AstroSyncHelper.ToWorldVelocityAtPoint(refBody, lv, targetPos);
             float distSq = (targetPos - shipBody.GetPosition()).sqrMagnitude;
             float angleDiff = Quaternion.Angle(shipBody.GetRotation(), worldRot);
+            if (distSq > 225f || angleDiff > 15f)
+                SuppressShipImpactDamage(2.0f);
 
             bool anyRemotePiloting = false;
             var proxies = RemotePlayerProxy.ActiveProxies;
@@ -1115,6 +1405,12 @@ namespace OWDirectMP.Mod
                     RegisterInCache(_rotaryDials, rd.transform, rd);
             }
 
+            foreach (var gb in Resources.FindObjectsOfTypeAll<GhostBrain>())
+            {
+                if (gb != null && gb.gameObject.scene.IsValid())
+                    RegisterInCache(_ghostBrains, gb.transform, gb);
+            }
+
             if (!_messengersRegistered)
             {
                 try
@@ -1144,6 +1440,9 @@ namespace OWDirectMP.Mod
         private static void OnExitDreamWorld() => EnsureBuiltAndReapply();
 
         private static void OnWarpPlayer() => EnsureBuiltAndReapply();
+
+        private static string BuildWorldKey(WorldObjectKind kind, string objectPath) =>
+            $"{(byte)kind}:{objectPath}";
 
         private static void RecordWorldState(WorldObjectStatePacket pkt)
         {
@@ -1252,6 +1551,7 @@ namespace OWDirectMP.Mod
             _sarcophagi.Clear();
             _eclipseCodes.Clear();
             _rotaryDials.Clear();
+            _ghostBrains.Clear();
             _sharedShipAttachPoint = null;
             _isBuckledToShip = false;
             _nativeSensorIlluminatedTime.Clear();
@@ -1435,6 +1735,7 @@ namespace OWDirectMP.Mod
                 return;
 
             RecordWorldState(obj);
+            _recentRemoteApplyTimes[BuildWorldKey(obj.Kind, obj.ObjectPath)] = Time.unscaledTime;
 
             if (!_cachesBuilt)
                 RebuildWorldCaches();
@@ -1757,10 +2058,21 @@ namespace OWDirectMP.Mod
                     case WorldObjectKind.ShipHatch:
                         if (TryFind(_shipHatches, obj.ObjectPath, out HatchController? hatch) && hatch != null)
                         {
-                            if (obj.StateValue == 1)
+                            bool targetOpen = obj.StateValue == 1;
+                            bool isCurrentlyOpen = IsHatchOpenOrOpening(hatch);
+                            if (targetOpen && !isCurrentlyOpen)
+                            {
                                 HatchOpenMethod?.Invoke(hatch, null);
-                            else
+                            }
+                            else if (!targetOpen && isCurrentlyOpen)
+                            {
                                 HatchCloseMethod?.Invoke(hatch, null);
+                            }
+                            else if (!targetOpen)
+                            {
+                                // Even if hatch looked closed locally, guarantee Player 2's exterior "Open Hatch" interact prompt is ready!
+                                EnsureHatchInteractReady(hatch, closed: true);
+                            }
                         }
                         break;
 
@@ -2630,7 +2942,8 @@ namespace OWDirectMP.Mod
                 lr = Quaternion.identity;
             Vector3 lv = new Vector3(state.Packet.Velocity.X, state.Packet.Velocity.Y, state.Packet.Velocity.Z);
 
-            float age = Mathf.Clamp(Time.unscaledTime - state.LastReceiveTime, 0f, 0.10f);
+            float ts = Time.timeScale <= 0.001f ? 0f : Mathf.Max(Time.timeScale, 0f);
+            float age = Mathf.Clamp(Time.unscaledTime - state.LastReceiveTime, 0f, 0.10f) * ts;
             Vector3 extrapolatedLocalPos = lp + lv * age;
             if (!AstroSyncHelper.TryToWorld(state.Packet.RefBodyId, extrapolatedLocalPos, lr, out Vector3 targetPos, out Quaternion worldRot))
             {
@@ -3021,6 +3334,51 @@ namespace OWDirectMP.Mod
             }
         }
 
+        [HarmonyPatch(typeof(DeathManager), "FinishDeathSequence")]
+        private static class DeathManagerFinishDeathSequencePatch
+        {
+            private static bool Prefix(DeathManager __instance)
+            {
+                if (__instance == null)
+                    return true;
+                if (ShouldInterceptSoloDeath != null && ShouldInterceptSoloDeath(__instance))
+                {
+                    DeathMgrIsDyingField?.SetValue(__instance, false);
+                    DeathMgrIsDeadField?.SetValue(__instance, false);
+                    __instance.enabled = false;
+                    OnSoloDeathIntercepted?.Invoke();
+                    return false;
+                }
+                return true;
+            }
+        }
+
+        [HarmonyPatch(typeof(ShipDamageController), "OnImpact")]
+        private static class ShipDamageControllerOnImpactPatch
+        {
+            private static bool Prefix()
+            {
+                if (_shipInvincibleTimer > 0f)
+                    return false;
+                if (_shipForcesDisabled && IsRemotePlayerPilotingShip && !PlayerState.AtFlightConsole())
+                    return false;
+                return true;
+            }
+        }
+
+        [HarmonyPatch(typeof(ShipHull), "ApplyImpact")]
+        private static class ShipHullApplyImpactPatch
+        {
+            private static bool Prefix()
+            {
+                if (_shipInvincibleTimer > 0f)
+                    return false;
+                if (_shipForcesDisabled && IsRemotePlayerPilotingShip && !PlayerState.AtFlightConsole())
+                    return false;
+                return true;
+            }
+        }
+
         [HarmonyPatch(typeof(PlayerAttachPoint), "Start")]
         private static class PlayerAttachPointStartPatch
         {
@@ -3093,6 +3451,21 @@ namespace OWDirectMP.Mod
             }
         }
 
+        private static bool ShouldSuppressEchoSend(WorldObjectKind kind, string path, int state)
+        {
+            string key = BuildWorldKey(kind, path);
+            float now = Time.unscaledTime;
+
+            if (_recentRemoteApplyTimes.TryGetValue(key, out float appliedAt) && (now - appliedAt) < 0.35f)
+                return true;
+
+            if (_recentLocalSendTimes.TryGetValue(key, out var prev) && prev.State == state && (now - prev.Time) < 0.25f)
+                return true;
+
+            _recentLocalSendTimes[key] = (state, now);
+            return false;
+        }
+
         private static void EmitWorldChange(WorldObjectStatePacket pkt)
         {
             RecordWorldState(pkt);
@@ -3103,10 +3476,14 @@ namespace OWDirectMP.Mod
         {
             if (!SuppressNetworkSend && door != null && door.gameObject.scene.IsValid())
             {
+                string path = GetTransformPath(door.transform);
+                if (ShouldSuppressEchoSend(WorldObjectKind.Door, path, state))
+                    return;
+
                 EmitWorldChange(new WorldObjectStatePacket
                 {
                     Kind = WorldObjectKind.Door,
-                    ObjectPath = GetTransformPath(door.transform),
+                    ObjectPath = path,
                     StateValue = state
                 });
             }
@@ -3116,10 +3493,14 @@ namespace OWDirectMP.Mod
         {
             if (!SuppressNetworkSend && comp != null && comp.gameObject.scene.IsValid())
             {
+                string path = GetTransformPath(comp.transform);
+                if (ShouldSuppressEchoSend(kind, path, state))
+                    return;
+
                 EmitWorldChange(new WorldObjectStatePacket
                 {
                     Kind = kind,
-                    ObjectPath = GetTransformPath(comp.transform),
+                    ObjectPath = path,
                     StateValue = state
                 });
             }
@@ -3519,9 +3900,89 @@ namespace OWDirectMP.Mod
             }
         }
 
+        private static bool IsHatchOpenOrOpening(HatchController hatch)
+        {
+            bool opening = HatchOpeningField != null && (bool)HatchOpeningField.GetValue(hatch);
+            if (opening)
+                return true;
+            bool closing = HatchClosingField != null && (bool)HatchClosingField.GetValue(hatch);
+            if (closing)
+                return false;
+            var hatchObj = HatchObjectField?.GetValue(hatch) as GameObject;
+            return hatchObj != null && !hatchObj.activeSelf;
+        }
+
+        private static void EnsureHatchInteractReady(HatchController hatch, bool closed)
+        {
+            try
+            {
+                if (closed && HatchObjectField?.GetValue(hatch) is GameObject hatchObj && !hatchObj.activeSelf)
+                    hatchObj.SetActive(true);
+
+                if (HatchInteractVolField?.GetValue(hatch) is SingleInteractionVolume vol)
+                {
+                    if (!vol.gameObject.activeSelf)
+                        vol.gameObject.SetActive(true);
+                    if (!vol.enabled)
+                        vol.enabled = true;
+                    vol.ResetInteraction();
+                    vol.EnableInteraction();
+
+                    var col = vol.GetComponent<Collider>();
+                    if (col != null && !col.enabled)
+                        col.enabled = true;
+                    if (vol is InteractReceiver ir && InteractReceiverOwColliderField?.GetValue(ir) is OWCollider owc)
+                        owc.SetActivation(true);
+                }
+            }
+            catch { }
+        }
+
+        private static void NormalizeHatchTransitionTimer(HatchController hatch, bool targetOpening)
+        {
+            try
+            {
+                if (HatchTimeSinceRotField == null || HatchOpenTimeField == null)
+                    return;
+
+                bool wasOpening = HatchOpeningField != null && (bool)HatchOpeningField.GetValue(hatch);
+                bool wasClosing = HatchClosingField != null && (bool)HatchClosingField.GetValue(hatch);
+                float openTime = Mathf.Max(0.05f, (float)HatchOpenTimeField.GetValue(hatch));
+                float t = (float)HatchTimeSinceRotField.GetValue(hatch);
+
+                if ((targetOpening && wasClosing) || (!targetOpening && wasOpening))
+                {
+                    HatchTimeSinceRotField.SetValue(hatch, Mathf.Clamp(openTime - t, 0f, openTime));
+                }
+                else if (t >= openTime || t < 0f)
+                {
+                    HatchTimeSinceRotField.SetValue(hatch, 0f);
+                }
+            }
+            catch { }
+        }
+
         [HarmonyPatch(typeof(HatchController), "OpenHatch")]
         private static class HatchOpenPatch
         {
+            private static bool Prefix(HatchController __instance)
+            {
+                if (__instance == null)
+                    return true;
+
+                bool opening = HatchOpeningField != null && (bool)HatchOpeningField.GetValue(__instance);
+                var hatchObj = HatchObjectField?.GetValue(__instance) as GameObject;
+                var hatchTf = HatchTransformField?.GetValue(__instance) as Transform;
+                Quaternion openedQ = HatchOpenedQuatField != null ? (Quaternion)HatchOpenedQuatField.GetValue(__instance) : Quaternion.identity;
+                if (opening || (hatchObj != null && !hatchObj.activeSelf && hatchTf != null && Quaternion.Angle(hatchTf.localRotation, openedQ) < 0.5f))
+                {
+                    return false;
+                }
+
+                NormalizeHatchTransitionTimer(__instance, targetOpening: true);
+                return true;
+            }
+
             private static void Postfix(HatchController __instance) =>
                 NotifyObject(__instance, WorldObjectKind.ShipHatch, 1);
         }
@@ -3529,8 +3990,72 @@ namespace OWDirectMP.Mod
         [HarmonyPatch(typeof(HatchController), "CloseHatch")]
         private static class HatchClosePatch
         {
-            private static void Postfix(HatchController __instance) =>
+            private static bool Prefix(HatchController __instance)
+            {
+                if (__instance == null)
+                    return true;
+
+                bool opening = HatchOpeningField != null && (bool)HatchOpeningField.GetValue(__instance);
+                bool closing = HatchClosingField != null && (bool)HatchClosingField.GetValue(__instance);
+                var hatchObj = HatchObjectField?.GetValue(__instance) as GameObject;
+                var hatchTf = HatchTransformField?.GetValue(__instance) as Transform;
+                Quaternion closedQ = HatchClosedQuatField != null ? (Quaternion)HatchClosedQuatField.GetValue(__instance) : Quaternion.identity;
+                if (!opening && (closing || (hatchObj != null && hatchObj.activeSelf && hatchTf != null && Quaternion.Angle(hatchTf.localRotation, closedQ) < 0.5f)))
+                {
+                    EnsureHatchInteractReady(__instance, closed: true);
+                    return false;
+                }
+
+                NormalizeHatchTransitionTimer(__instance, targetOpening: false);
+                return true;
+            }
+
+            private static void Postfix(HatchController __instance)
+            {
+                EnsureHatchInteractReady(__instance, closed: true);
                 NotifyObject(__instance, WorldObjectKind.ShipHatch, 0);
+            }
+        }
+
+        [HarmonyPatch(typeof(HatchController), "FixedUpdate")]
+        private static class HatchFixedUpdatePatch
+        {
+            private static void Postfix(HatchController __instance)
+            {
+                if (__instance == null)
+                    return;
+
+                bool opening = HatchOpeningField != null && (bool)HatchOpeningField.GetValue(__instance);
+                bool closing = HatchClosingField != null && (bool)HatchClosingField.GetValue(__instance);
+                var hatchTf = HatchTransformField?.GetValue(__instance) as Transform;
+                if (hatchTf == null)
+                    return;
+
+                if (opening)
+                {
+                    Quaternion openedQ = HatchOpenedQuatField != null ? (Quaternion)HatchOpenedQuatField.GetValue(__instance) : Quaternion.identity;
+                    if (Quaternion.Angle(hatchTf.localRotation, openedQ) < 0.1f)
+                    {
+                        hatchTf.localRotation = openedQ;
+                        HatchOpeningField?.SetValue(__instance, false);
+                        if (HatchOpenTimeField != null && HatchTimeSinceRotField != null)
+                            HatchTimeSinceRotField.SetValue(__instance, (float)HatchOpenTimeField.GetValue(__instance));
+                        __instance.enabled = false;
+                    }
+                }
+                else if (closing)
+                {
+                    Quaternion closedQ = HatchClosedQuatField != null ? (Quaternion)HatchClosedQuatField.GetValue(__instance) : Quaternion.identity;
+                    if (Quaternion.Angle(hatchTf.localRotation, closedQ) < 0.1f)
+                    {
+                        hatchTf.localRotation = closedQ;
+                        HatchClosingField?.SetValue(__instance, false);
+                        if (HatchOpenTimeField != null && HatchTimeSinceRotField != null)
+                            HatchTimeSinceRotField.SetValue(__instance, (float)HatchOpenTimeField.GetValue(__instance));
+                        __instance.enabled = false;
+                    }
+                }
+            }
         }
 
         [HarmonyPatch(typeof(ShipTractorBeamSwitch), nameof(ShipTractorBeamSwitch.ActivateTractorBeam))]
@@ -3806,6 +4331,280 @@ namespace OWDirectMP.Mod
         private static class DreamWorldEnterPatch
         {
             private static void Postfix() => EnsureBuiltAndReapply();
+        }
+
+        // ── Dream World GhostBrain Synchronization ─────────────────────────────
+
+        public static void ApplyGhostSync(GhostSyncPacket pkt)
+        {
+            if (pkt == null || string.IsNullOrEmpty(pkt.GhostPath) || pkt.OwnerPlayerId == LocalPlayerId)
+                return;
+
+            if (!_remoteGhostStates.TryGetValue(pkt.GhostPath, out RemoteGhostState? state))
+            {
+                state = new RemoteGhostState();
+                _remoteGhostStates[pkt.GhostPath] = state;
+            }
+
+            state.Packet = pkt;
+            state.LastReceiveTime = Time.unscaledTime;
+        }
+
+        public static void CollectLocalGhostSyncs(List<GhostSyncPacket> outPackets)
+        {
+            outPackets.Clear();
+            if (_ghostBrains.Count == 0 || LocalPlayerId == 0)
+                return;
+
+            bool localInDream = PlayerState.InDreamWorld() && !PlayerState.IsDead();
+            bool lowestDreamPlayer = IsLowestLivingDreamWorldPlayer();
+
+            foreach (var kvp in _ghostBrains)
+            {
+                string path = kvp.Key;
+                GhostBrain? brain = kvp.Value;
+                if (brain == null || !brain.gameObject.activeInHierarchy)
+                    continue;
+
+                if (IsGhostRemotelyOwned(path, brain, out RemoteGhostState? remote) && remote != null)
+                    continue;
+
+                GhostData? data = GhostBrainDataField?.GetValue(brain) as GhostData;
+                GhostController? ctrl = GhostBrainControllerField?.GetValue(brain) as GhostController;
+                bool localAlert = IsGhostAlertedToLocal(brain, data, ctrl);
+
+                if (!localAlert)
+                {
+                    if (!localInDream || !lowestDreamPlayer)
+                        continue;
+                }
+
+                AstroObject? refAstro = AstroSyncHelper.ResolveReference((int)AstroObject.Name.DreamWorld);
+                if (refAstro == null)
+                    refAstro = AstroSyncHelper.GetBestReference(brain.transform.position);
+                if (refAstro == null)
+                    continue;
+
+                int refId = (int)refAstro.GetAstroObjectName();
+                Vector3 lp = refAstro.transform.InverseTransformPoint(brain.transform.position);
+                Quaternion lr = Quaternion.Inverse(refAstro.transform.rotation) * brain.transform.rotation;
+
+                int rawAction = data != null ? (int)data.currentAction : -1;
+                byte actionByte = (byte)(rawAction < 0 ? 255 : Mathf.Clamp(rawAction, 0, 254));
+
+                DreamLanternController? lantern = ctrl != null ? (GhostControllerLanternField?.GetValue(ctrl) as DreamLanternController) : null;
+                float focus = lantern != null ? lantern.GetFocus() : 0f;
+                bool concealed = lantern != null && lantern.IsConcealed();
+
+                GhostGrabController? grabCtrl = ctrl != null ? (GhostControllerGrabField?.GetValue(ctrl) as GhostGrabController) : null;
+                bool grabbing = grabCtrl != null && GhostGrabPlayerAttachedField != null && (bool)GhostGrabPlayerAttachedField.GetValue(grabCtrl);
+
+                outPackets.Add(new GhostSyncPacket
+                {
+                    OwnerPlayerId = LocalPlayerId,
+                    TargetPlayerId = localAlert ? LocalPlayerId : 0u,
+                    GhostPath = path,
+                    RefBodyId = refId,
+                    Position = new NetVec3(lp.x, lp.y, lp.z),
+                    Rotation = new NetQuat(lr.x, lr.y, lr.z, lr.w),
+                    ActionState = actionByte,
+                    LanternFocus = focus,
+                    LanternConcealed = concealed,
+                    GrabbingTarget = grabbing
+                });
+            }
+        }
+
+        private static bool IsLowestLivingDreamWorldPlayer()
+        {
+            if (!PlayerState.InDreamWorld() || PlayerState.IsDead() || LocalPlayerId == 0)
+                return false;
+
+            var proxies = RemotePlayerProxy.ActiveProxies;
+            for (int i = 0; i < proxies.Count; i++)
+            {
+                var p = proxies[i];
+                if (p == null || p.IsDead || !p.HasPlayerState)
+                    continue;
+                if (p.PlayerRefBodyId == (int)AstroObject.Name.DreamWorld && p.PlayerId < LocalPlayerId)
+                    return false;
+            }
+            return true;
+        }
+
+        private static bool IsGhostAlertedToLocal(GhostBrain brain, GhostData? data, GhostController? ctrl)
+        {
+            if (!PlayerState.InDreamWorld() || PlayerState.IsDead())
+                return false;
+
+            GhostGrabController? grabCtrl = ctrl != null ? (GhostControllerGrabField?.GetValue(ctrl) as GhostGrabController) : null;
+            if (grabCtrl != null && GhostGrabPlayerAttachedField != null && (bool)GhostGrabPlayerAttachedField.GetValue(grabCtrl))
+                return true;
+
+            if (data == null)
+                return false;
+
+            if (data.threatAwareness >= GhostData.ThreatAwareness.SomethingIsAmiss || data.isPlayerLocationKnown)
+                return true;
+
+            int act = (int)data.currentAction;
+            return act == 40 || act == 45 || act == 46 || act == 50 || act == 51 || act == 52 || act == 60;
+        }
+
+        private static bool IsGhostRemotelyOwned(string path, GhostBrain brain, out RemoteGhostState? remote)
+        {
+            if (!_remoteGhostStates.TryGetValue(path, out remote) || remote == null || remote.Packet == null)
+                return false;
+
+            if (remote.Packet.OwnerPlayerId == 0 || remote.Packet.OwnerPlayerId == LocalPlayerId)
+                return false;
+
+            if ((Time.unscaledTime - remote.LastReceiveTime) > 1.5f)
+                return false;
+
+            // Remote player actively targeting/chasing/grabbing -> unconditionally remote-owned
+            if (remote.Packet.TargetPlayerId != 0 && remote.Packet.TargetPlayerId != LocalPlayerId)
+                return true;
+
+            // Idle patrol ownership: if local player just got alerted, local takes over; otherwise defer to lowest DreamWorld player
+            GhostData? data = GhostBrainDataField?.GetValue(brain) as GhostData;
+            GhostController? ctrl = GhostBrainControllerField?.GetValue(brain) as GhostController;
+            if (IsGhostAlertedToLocal(brain, data, ctrl))
+                return false;
+
+            return !IsLowestLivingDreamWorldPlayer();
+        }
+
+        private static void DriveRemoteGhost(GhostBrain brain, RemoteGhostState state, float dt)
+        {
+            GhostSyncPacket pkt = state.Packet;
+            Vector3 lp = new Vector3(pkt.Position.X, pkt.Position.Y, pkt.Position.Z);
+            Quaternion lr = new Quaternion(pkt.Rotation.X, pkt.Rotation.Y, pkt.Rotation.Z, pkt.Rotation.W);
+            if (lr.x == 0f && lr.y == 0f && lr.z == 0f && lr.w == 0f)
+                lr = Quaternion.identity;
+
+            if (!AstroSyncHelper.TryToWorld(pkt.RefBodyId, lp, lr, out Vector3 targetWorldPos, out Quaternion targetWorldRot))
+                return;
+
+            Vector3 prevWorldPos = brain.transform.position;
+            if (!state.HasSmoothed || (prevWorldPos - targetWorldPos).sqrMagnitude > 400f)
+            {
+                state.SmoothedPos = targetWorldPos;
+                state.SmoothedRot = targetWorldRot;
+                state.HasSmoothed = true;
+            }
+            else if (dt > 0f)
+            {
+                float t = 1f - Mathf.Exp(-16f * dt);
+                state.SmoothedPos = Vector3.Lerp(brain.transform.position, targetWorldPos, t);
+                state.SmoothedRot = Quaternion.Slerp(brain.transform.rotation, targetWorldRot, t);
+            }
+            else
+            {
+                state.SmoothedPos = brain.transform.position;
+                state.SmoothedRot = brain.transform.rotation;
+            }
+
+            brain.transform.SetPositionAndRotation(state.SmoothedPos, state.SmoothedRot);
+
+            GhostController? ctrl = GhostBrainControllerField?.GetValue(brain) as GhostController;
+            GhostEffects? effects = GhostBrainEffectsField?.GetValue(brain) as GhostEffects;
+            if (ctrl != null && dt > 0.0001f)
+            {
+                Vector3 worldVel = (state.SmoothedPos - prevWorldPos) / dt;
+                Vector3 localVel = brain.transform.InverseTransformDirection(worldVel);
+                GhostControllerVelField?.SetValue(ctrl, localVel);
+            }
+
+            if (ctrl != null && GhostControllerLanternField?.GetValue(ctrl) is DreamLanternController lantern)
+            {
+                if (!lantern.IsLit())
+                    lantern.SetLit(true);
+                if (lantern.IsConcealed() != pkt.LanternConcealed)
+                    lantern.SetConcealed(pkt.LanternConcealed);
+                lantern.SetFocus(pkt.LanternFocus);
+            }
+
+            if (effects != null)
+            {
+                int act = pkt.ActionState == 255 ? -1 : pkt.ActionState;
+                if (act == 50 || act == 51)
+                    effects.SetMovementStyle(GhostEffects.MovementStyle.Chase);
+                else if (act == 52 || act == 40 || act == 45)
+                    effects.SetMovementStyle(GhostEffects.MovementStyle.Stalk);
+                else
+                    effects.SetMovementStyle(GhostEffects.MovementStyle.Normal);
+
+                if (state.LastAnimActionState != act || state.LastGrabbing != pkt.GrabbingTarget)
+                {
+                    if (pkt.GrabbingTarget || act == 60)
+                        effects.PlayGrabAnimation();
+                    else if (act == 46)
+                        effects.PlayCallForHelpAnimation();
+                    else if (state.LastAnimActionState == 10 && act != 10)
+                        effects.PlayWakeUpAnimation();
+                    else if (act == 10)
+                        effects.PlaySleepAnimation();
+                    else
+                        effects.PlayDefaultAnimation();
+
+                    state.LastAnimActionState = act;
+                    state.LastGrabbing = pkt.GrabbingTarget;
+                }
+
+                effects.Update_Effects();
+            }
+        }
+
+        [HarmonyPatch(typeof(GhostBrain), "FixedUpdate")]
+        private static class GhostBrainFixedUpdatePatch
+        {
+            private static bool Prefix(GhostBrain __instance)
+            {
+                if (__instance == null)
+                    return true;
+                string path = GetTransformPath(__instance.transform);
+                if (IsGhostRemotelyOwned(path, __instance, out _))
+                    return false;
+                return true;
+            }
+        }
+
+        [HarmonyPatch(typeof(GhostBrain), "Update")]
+        private static class GhostBrainUpdatePatch
+        {
+            private static bool Prefix(GhostBrain __instance)
+            {
+                if (__instance == null)
+                    return true;
+                string path = GetTransformPath(__instance.transform);
+                if (IsGhostRemotelyOwned(path, __instance, out RemoteGhostState? remote) && remote != null)
+                {
+                    DriveRemoteGhost(__instance, remote, Time.deltaTime);
+                    return false;
+                }
+                return true;
+            }
+        }
+
+        [HarmonyPatch(typeof(GhostGrabController), "GrabPlayer")]
+        private static class GhostGrabControllerGrabPatch
+        {
+            private static bool Prefix(GhostGrabController __instance)
+            {
+                if (__instance == null)
+                    return true;
+                GhostBrain? brain = __instance.GetComponentInParent<GhostBrain>();
+                if (brain == null)
+                    return true;
+                string path = GetTransformPath(brain.transform);
+                if (IsGhostRemotelyOwned(path, brain, out RemoteGhostState? remote) && remote != null &&
+                    remote.Packet.TargetPlayerId != 0 && remote.Packet.TargetPlayerId != LocalPlayerId)
+                {
+                    return false;
+                }
+                return true;
+            }
         }
     }
 }

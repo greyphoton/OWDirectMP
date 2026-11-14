@@ -299,6 +299,67 @@ class Program
                 throw new Exception("Charlie did not receive active PassengerSync replay");
             Console.WriteLine("[PASS] Charlie received active PassengerSync replay for Bob inside Alice's ship");
 
+            // Test GhostSync round-trip (Alice owns Ghost_0 -> Bob receives)
+            var ghostPkt = new GhostSyncPacket
+            {
+                OwnerPlayerId = 1,
+                TargetPlayerId = 1,
+                GhostPath = "/DreamWorld/Zone1/Ghost_0",
+                RefBodyId = 21,
+                Position = new NetVec3(12f, 3f, -8f),
+                Rotation = NetQuat.Identity,
+                ActionState = 1,
+                LanternFocus = 0.75f,
+                LanternConcealed = false,
+                GrabbingTarget = false
+            };
+            byte[] ghostBytes = PacketSerializer.SerializeGhostSync(ghostPkt);
+            await stream1.WriteAsync(ghostBytes, 0, ghostBytes.Length);
+            var frameBobGhost = await ReadNextOfTypeAsync(stream2, PacketType.GhostSync);
+            var recvGhost = PacketSerializer.DeserializeGhostSync(frameBobGhost.Payload);
+            if (recvGhost.OwnerPlayerId != 1 || recvGhost.TargetPlayerId != 1 || recvGhost.GhostPath != "/DreamWorld/Zone1/Ghost_0")
+                throw new Exception("GhostSync payload mismatch");
+            Console.WriteLine("[PASS] Bob received GhostSync round-trip from Alice");
+
+            // Test SpawnFriend action when a friend is dead
+            byte[] bobDeadBytes = PacketSerializer.SerializePlayerState(new PlayerStatePacket
+            {
+                PlayerId = 2,
+                RefBodyId = 2,
+                Flags = PlayerStateFlags.IsDead
+            });
+            await stream2.WriteAsync(bobDeadBytes, 0, bobDeadBytes.Length);
+            await ReadNextOfTypeAsync(stream1, PacketType.PlayerState);
+            await Task.Delay(100);
+
+            byte[] spawnFriendBytes = PacketSerializer.SerializePlayerAction(new PlayerActionPacket
+            {
+                SourcePlayerId = 1,
+                TargetPlayerId = 0,
+                ActionType = PlayerActionType.SpawnFriend,
+                Message = "Alice"
+            });
+            await stream1.WriteAsync(spawnFriendBytes, 0, spawnFriendBytes.Length);
+            var frameBobSpawn = await ReadNextOfTypeAsync(stream2, PacketType.PlayerAction);
+            var recvSpawn = PacketSerializer.DeserializePlayerAction(frameBobSpawn.Payload);
+            if (recvSpawn.ActionType != PlayerActionType.SpawnFriend || recvSpawn.SourcePlayerId != 1)
+                throw new Exception("SpawnFriend action mismatch");
+            Console.WriteLine("[PASS] Dead Bob received SpawnFriend action from Alice");
+
+            // Test All-Players-Dead automatic TimeLoopSync ForceRestart
+            byte[] aliceDeadBytes = PacketSerializer.SerializePlayerState(new PlayerStatePacket { PlayerId = 1, RefBodyId = 2, Flags = PlayerStateFlags.IsDead });
+            byte[] bobDeadAgainBytes = PacketSerializer.SerializePlayerState(new PlayerStatePacket { PlayerId = 2, RefBodyId = 2, Flags = PlayerStateFlags.IsDead });
+            byte[] charlieDeadBytes = PacketSerializer.SerializePlayerState(new PlayerStatePacket { PlayerId = 3, RefBodyId = 2, Flags = PlayerStateFlags.IsDead });
+            await stream1.WriteAsync(aliceDeadBytes, 0, aliceDeadBytes.Length);
+            await stream2.WriteAsync(bobDeadAgainBytes, 0, bobDeadAgainBytes.Length);
+            await stream3.WriteAsync(charlieDeadBytes, 0, charlieDeadBytes.Length);
+
+            var restartFrameAlice = await ReadNextTimeLoopRestartAsync(stream1);
+            var restartSyncAlice = PacketSerializer.DeserializeTimeLoopSync(restartFrameAlice.Payload);
+            if (!restartSyncAlice.ForceRestart)
+                throw new Exception("Expected ForceRestart=true when all players died");
+            Console.WriteLine($"[PASS] All-players-dead auto TimeLoopSync ForceRestart triggered (Loop #{restartSyncAlice.LoopCount})");
+
             Console.WriteLine("\n=======================================================");
             Console.WriteLine("ALL PROTOCOL V3 INTEGRATION CHECKS PASSED WITH 0 ERRORS");
             Console.WriteLine("=======================================================\n");
@@ -310,6 +371,36 @@ class Program
             {
                 serverProcess.Kill();
                 serverProcess.WaitForExit(2000);
+            }
+        }
+    }
+
+    private static async Task<FramedPacket> ReadNextOfTypeAsync(NetworkStream stream, PacketType expectedType)
+    {
+        using var cts = new CancellationTokenSource(4000);
+        while (true)
+        {
+            var frame = await PacketSerializer.ReadFrameAsync(stream, cts.Token);
+            if (!frame.HasValue)
+                throw new Exception($"Stream closed while waiting for {expectedType}");
+            if (frame.Value.Type == expectedType)
+                return frame.Value;
+        }
+    }
+
+    private static async Task<FramedPacket> ReadNextTimeLoopRestartAsync(NetworkStream stream)
+    {
+        using var cts = new CancellationTokenSource(5000);
+        while (true)
+        {
+            var frame = await PacketSerializer.ReadFrameAsync(stream, cts.Token);
+            if (!frame.HasValue)
+                throw new Exception("Stream closed while waiting for TimeLoopSync ForceRestart");
+            if (frame.Value.Type == PacketType.TimeLoopSync)
+            {
+                var sync = PacketSerializer.DeserializeTimeLoopSync(frame.Value.Payload);
+                if (sync.ForceRestart)
+                    return frame.Value;
             }
         }
     }

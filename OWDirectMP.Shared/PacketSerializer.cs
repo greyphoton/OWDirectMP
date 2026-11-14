@@ -379,6 +379,34 @@ namespace OWDirectMP.Shared
             Message = ReadString(r, 128)
         });
 
+        public static byte[] SerializeGhostSync(GhostSyncPacket pkt) => Frame(PacketType.GhostSync, w =>
+        {
+            w.Write(pkt.OwnerPlayerId);
+            w.Write(pkt.TargetPlayerId);
+            WriteString(w, pkt.GhostPath, ProtocolConstants.MaxPathLength);
+            w.Write(pkt.RefBodyId);
+            WriteVec3(w, pkt.Position);
+            WriteQuat(w, pkt.Rotation);
+            w.Write(pkt.ActionState);
+            w.Write(pkt.LanternFocus);
+            w.Write(pkt.LanternConcealed);
+            w.Write(pkt.GrabbingTarget);
+        });
+
+        public static GhostSyncPacket DeserializeGhostSync(byte[] payload) => Read(payload, r => new GhostSyncPacket
+        {
+            OwnerPlayerId = r.ReadUInt32(),
+            TargetPlayerId = r.ReadUInt32(),
+            GhostPath = ReadString(r, ProtocolConstants.MaxPathLength),
+            RefBodyId = r.ReadInt32(),
+            Position = ReadVec3(r),
+            Rotation = ReadQuat(r),
+            ActionState = r.ReadByte(),
+            LanternFocus = r.ReadSingle(),
+            LanternConcealed = r.ReadBoolean(),
+            GrabbingTarget = r.ReadBoolean()
+        });
+
         private static void WriteWorldObject(BinaryWriter w, WorldObjectStatePacket obj)
         {
             w.Write((byte)obj.Kind);

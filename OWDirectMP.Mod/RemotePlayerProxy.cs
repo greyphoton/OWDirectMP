@@ -20,12 +20,39 @@ namespace OWDirectMP.Mod
             new Color(0.95f, 0.35f, 0.55f), // Rose
         };
 
+        private struct LightPreset
+        {
+            public bool Valid;
+            public Color Color;
+            public float Range;
+            public float SpotAngle;
+            public float Intensity;
+            public float BounceIntensity;
+            public Texture? Cookie;
+            public LightShadows Shadows;
+            public float ShadowStrength;
+        }
+
+        private static readonly BindingFlags PrivateInstance = BindingFlags.Instance | BindingFlags.NonPublic;
+        private static readonly FieldInfo? OwLightGameplayIntensityField = typeof(OWLight2).GetField("_gameplayIntensity", PrivateInstance);
+        private static readonly FieldInfo? OwLightIntensityScaleField = typeof(OWLight2).GetField("_intensityScale", PrivateInstance);
+        private static readonly FieldInfo? LanternMinRangeField = typeof(DreamLanternController).GetField("_minRange", PrivateInstance);
+        private static readonly FieldInfo? LanternMaxRangeField = typeof(DreamLanternController).GetField("_maxRange", PrivateInstance);
+        private static readonly FieldInfo? LanternMinAngleField = typeof(DreamLanternController).GetField("_minAngle", PrivateInstance);
+        private static readonly FieldInfo? LanternMaxAngleField = typeof(DreamLanternController).GetField("_maxAngle", PrivateInstance);
+        private static readonly FieldInfo? LanternLightField = typeof(DreamLanternController).GetField("_light", PrivateInstance);
+
+        private static LightPreset _cachedFlashlightPreset;
+        private static LightPreset _cachedLanternPreset;
+
         private readonly List<Material> _playerFallbackMaterials = new List<Material>();
         private readonly List<Material> _shipFallbackMaterials = new List<Material>();
         private readonly List<Material> _probeFallbackMaterials = new List<Material>();
         private readonly List<Renderer> _playerThrusterRenderers = new List<Renderer>();
         private readonly List<Renderer> _shipThrusterRenderers = new List<Renderer>();
+        private readonly List<Renderer> _headRenderers = new List<Renderer>();
         private readonly Color _accentColor;
+        private bool _spectatorHideHead;
 
         public static bool SuppressRemoteShipProxies { get; set; } = true;
 
@@ -70,6 +97,8 @@ namespace OWDirectMP.Mod
         private Quaternion _playerCurrRot = Quaternion.identity;
         private Quaternion _playerTargetRot = Quaternion.identity;
         private Vector3 _playerTargetVel;
+        private Vector3 _playerSmoothVel;
+        private float _lastPlayerPacketTime = -100f;
         private PlayerStateFlags _playerFlags;
         private Vector3 _smoothedAnimLocalVel;
         private RaftController? _mountedRaft;
@@ -92,6 +121,8 @@ namespace OWDirectMP.Mod
         private Quaternion _shipCurrRot = Quaternion.identity;
         private Quaternion _shipTargetRot = Quaternion.identity;
         private Vector3 _shipTargetVel;
+        private Vector3 _shipSmoothVel;
+        private float _lastShipPacketTime = -100f;
         private bool _shipThrusters;
 
         // Probe interpolation state
@@ -105,6 +136,8 @@ namespace OWDirectMP.Mod
         public bool IsInShip => (_playerFlags & PlayerStateFlags.InShip) != 0;
         public bool IsAtFlightConsole => (_playerFlags & PlayerStateFlags.AtFlightConsole) != 0;
         public bool IsDead => (_playerFlags & PlayerStateFlags.IsDead) != 0;
+        public int PlayerRefBodyId => _playerRefBodyId;
+        public bool HasPlayerState => _hasPlayerState;
         public bool IsOnRaft => (_playerFlags & PlayerStateFlags.OnRaft) != 0 && !IsInShip && !IsAtFlightConsole && !IsDead && !IsPassengerOnShip;
         public bool FlashlightOn => (_playerFlags & PlayerStateFlags.FlashlightOn) != 0 && !IsInShip && !IsDead && _playerRoot != null && _playerRoot.activeSelf;
         public bool LanternFocused => (_playerFlags & PlayerStateFlags.LanternFocused) != 0 && !IsInShip && !IsDead && _playerRoot != null && _playerRoot.activeSelf;
@@ -220,6 +253,10 @@ namespace OWDirectMP.Mod
                         r.enabled = false;
                         _playerThrusterRenderers.Add(r);
                     }
+                    else if (IsRendererOnHeadHierarchy(r.transform, realVisual.transform))
+                    {
+                        _headRenderers.Add(r);
+                    }
                 }
 
                 // Deterministic offsets matched to ModelTemplateCache (feet at -0.98m, head at +0.87m)
@@ -238,6 +275,7 @@ namespace OWDirectMP.Mod
                     _fallbackJetpackFlame.SetActive(false);
                 }
                 UpdateSuitVisualState((_playerFlags & PlayerStateFlags.WearingSuit) != 0);
+                ApplyHeadVisibility();
                 return;
             }
 
@@ -249,10 +287,15 @@ namespace OWDirectMP.Mod
 
             CreateFallbackPart(PrimitiveType.Capsule, fallback.transform, _accentColor,
                 new Vector3(0f, -0.05f, 0f), new Vector3(0.55f, 0.65f, 0.45f), _playerFallbackMaterials);
-            CreateFallbackPart(PrimitiveType.Sphere, fallback.transform, new Color(0.92f, 0.92f, 0.94f),
+            var fallbackHead = CreateFallbackPart(PrimitiveType.Sphere, fallback.transform, new Color(0.92f, 0.92f, 0.94f),
                 new Vector3(0f, 0.72f, 0f), new Vector3(0.50f, 0.50f, 0.50f), _playerFallbackMaterials);
             _fallbackHelmetVisor = CreateFallbackPart(PrimitiveType.Cube, fallback.transform, new Color(0.08f, 0.25f, 0.35f),
                 new Vector3(0f, 0.72f, 0.20f), new Vector3(0.36f, 0.20f, 0.14f), _playerFallbackMaterials);
+            var headR = fallbackHead.GetComponent<Renderer>();
+            if (headR != null) _headRenderers.Add(headR);
+            var visorR = _fallbackHelmetVisor.GetComponent<Renderer>();
+            if (visorR != null) _headRenderers.Add(visorR);
+            ApplyHeadVisibility();
             _fallbackJetpackPack = CreateFallbackPart(PrimitiveType.Cube, fallback.transform, new Color(0.28f, 0.30f, 0.34f),
                 new Vector3(0f, 0.05f, -0.32f), new Vector3(0.46f, 0.62f, 0.26f), _playerFallbackMaterials);
             UpdateSuitVisualState((_playerFlags & PlayerStateFlags.WearingSuit) != 0);
@@ -335,17 +378,44 @@ namespace OWDirectMP.Mod
             if (rot.x == 0f && rot.y == 0f && rot.z == 0f && rot.w == 0f)
                 rot = Quaternion.identity;
 
-            if (!_hasPlayerState || _playerRefBodyId != pkt.RefBodyId)
+            if (!_hasPlayerState)
             {
                 _playerRefBodyId = pkt.RefBodyId;
                 _playerCurrPos = pos;
                 _playerCurrRot = rot;
+                _playerSmoothVel = Vector3.zero;
                 _hasPlayerState = true;
+            }
+            else if (_playerRefBodyId != pkt.RefBodyId)
+            {
+                bool converted = false;
+                if (AstroSyncHelper.TryToWorld(_playerRefBodyId, _playerCurrPos, _playerCurrRot, out Vector3 oldWorldPos, out Quaternion oldWorldRot) &&
+                    AstroSyncHelper.TryToWorld(pkt.RefBodyId, pos, rot, out Vector3 newWorldPos, out _) &&
+                    (oldWorldPos - newWorldPos).sqrMagnitude < 2500f)
+                {
+                    AstroObject? newRef = AstroSyncHelper.ResolveReference(pkt.RefBodyId);
+                    if (newRef != null)
+                    {
+                        _playerCurrPos = newRef.transform.InverseTransformPoint(oldWorldPos);
+                        _playerCurrRot = Quaternion.Inverse(newRef.transform.rotation) * oldWorldRot;
+                        _playerSmoothVel = newRef.transform.InverseTransformDirection(GetPlayerWorldVelocity());
+                        converted = true;
+                    }
+                }
+
+                _playerRefBodyId = pkt.RefBodyId;
+                if (!converted)
+                {
+                    _playerCurrPos = pos;
+                    _playerCurrRot = rot;
+                    _playerSmoothVel = Vector3.zero;
+                }
             }
 
             _playerTargetPos = pos;
             _playerTargetRot = rot;
             _playerTargetVel = new Vector3(pkt.Velocity.X, pkt.Velocity.Y, pkt.Velocity.Z);
+            _lastPlayerPacketTime = Time.unscaledTime;
             _playerFlags = pkt.Flags;
             UpdateMountedShipState();
             UpdateMountedRaftState();
@@ -581,12 +651,14 @@ namespace OWDirectMP.Mod
                 _shipRefBodyId = pkt.RefBodyId;
                 _shipCurrPos = pos;
                 _shipCurrRot = rot;
+                _shipSmoothVel = Vector3.zero;
                 _hasShipState = true;
             }
 
             _shipTargetPos = pos;
             _shipTargetRot = rot;
             _shipTargetVel = new Vector3(pkt.Velocity.X, pkt.Velocity.Y, pkt.Velocity.Z);
+            _lastShipPacketTime = Time.unscaledTime;
             _shipThrusters = pkt.ThrustersActive;
         }
 
@@ -667,7 +739,10 @@ namespace OWDirectMP.Mod
 
         public void Update(float dt)
         {
-            float t = Mathf.Clamp01(dt * 18f);
+            float ts = Time.timeScale <= 0.001f ? 0f : Mathf.Max(Time.timeScale, 0f);
+            float t = dt > 0f ? (1f - Mathf.Exp(-18f * dt)) : 0f;
+            float mountT = dt > 0f ? (1f - Mathf.Exp(-28f * dt)) : 0f;
+            float rotT = dt > 0f ? (1f - Mathf.Exp(-22f * dt)) : 0f;
             OWCamera? cam = Locator.GetActiveCamera();
 
             // ── Update Player Avatar ───────────────────────────────────────────
@@ -687,9 +762,16 @@ namespace OWDirectMP.Mod
                 Transform? shipTf = inShip ? Locator.GetShipTransform() : null;
                 if (inShip && shipTf != null)
                 {
-                    float shipLerpT = Mathf.Clamp01(dt * 18f);
-                    _mountedShipLocalPos = Vector3.Lerp(_mountedShipLocalPos, _mountedShipTargetLocalPos, shipLerpT);
-                    _mountedShipLocalRot = Quaternion.Slerp(_mountedShipLocalRot, _mountedShipTargetLocalRot, shipLerpT);
+                    if ((_mountedShipLocalPos - _mountedShipTargetLocalPos).sqrMagnitude > 36f)
+                    {
+                        _mountedShipLocalPos = _mountedShipTargetLocalPos;
+                        _mountedShipLocalRot = _mountedShipTargetLocalRot;
+                    }
+                    else if (dt > 0f)
+                    {
+                        _mountedShipLocalPos = Vector3.Lerp(_mountedShipLocalPos, _mountedShipTargetLocalPos, mountT);
+                        _mountedShipLocalRot = Quaternion.Slerp(_mountedShipLocalRot, _mountedShipTargetLocalRot, rotT);
+                    }
                     worldPos = shipTf.TransformPoint(_mountedShipLocalPos);
                     worldRot = shipTf.rotation * _mountedShipLocalRot;
                     hasWorldPose = true;
@@ -698,17 +780,29 @@ namespace OWDirectMP.Mod
                 else if (HasActiveMountedRaft())
                 {
                     Transform mountedTf = GetMountedRaftTransform()!;
-                    float raftLerpT = Mathf.Clamp01(dt * 15f);
-                    _mountedRaftLocalPos = Vector3.Lerp(_mountedRaftLocalPos, _mountedRaftTargetLocalPos, raftLerpT);
-                    _mountedRaftLocalRot = Quaternion.Slerp(_mountedRaftLocalRot, _mountedRaftTargetLocalRot, raftLerpT);
+                    if ((_mountedRaftLocalPos - _mountedRaftTargetLocalPos).sqrMagnitude > 36f)
+                    {
+                        _mountedRaftLocalPos = _mountedRaftTargetLocalPos;
+                        _mountedRaftLocalRot = _mountedRaftTargetLocalRot;
+                    }
+                    else if (dt > 0f)
+                    {
+                        _mountedRaftLocalPos = Vector3.Lerp(_mountedRaftLocalPos, _mountedRaftTargetLocalPos, mountT);
+                        _mountedRaftLocalRot = Quaternion.Slerp(_mountedRaftLocalRot, _mountedRaftTargetLocalRot, rotT);
+                    }
 
                     Vector3 candidateWorldPos = mountedTf.TransformPoint(_mountedRaftLocalPos);
                     if (AstroSyncHelper.TryToWorld(_playerRefBodyId, _playerTargetPos, _playerTargetRot, out Vector3 trueWorldPos, out _) &&
                         (candidateWorldPos - trueWorldPos).sqrMagnitude > 36f)
                     {
                         ClearMountedRaft();
-                        _playerCurrPos = Vector3.Lerp(_playerCurrPos, _playerTargetPos, t);
-                        _playerCurrRot = Quaternion.Slerp(_playerCurrRot, _playerTargetRot, t);
+                        if (dt > 0f)
+                        {
+                            float age = Mathf.Clamp(Time.unscaledTime - _lastPlayerPacketTime, 0f, 0.12f) * ts;
+                            Vector3 pred = _playerTargetPos + _playerTargetVel * age;
+                            _playerCurrPos = Vector3.SmoothDamp(_playerCurrPos, pred, ref _playerSmoothVel, 0.055f, Mathf.Infinity, dt);
+                            _playerCurrRot = Quaternion.Slerp(_playerCurrRot, _playerTargetRot, rotT);
+                        }
                         hasWorldPose = AstroSyncHelper.TryToWorld(_playerRefBodyId, _playerCurrPos, _playerCurrRot, out worldPos, out worldRot);
                     }
                     else
@@ -722,8 +816,19 @@ namespace OWDirectMP.Mod
                 else
                 {
                     ClearMountedRaft();
-                    _playerCurrPos = Vector3.Lerp(_playerCurrPos, _playerTargetPos, t);
-                    _playerCurrRot = Quaternion.Slerp(_playerCurrRot, _playerTargetRot, t);
+                    float age = Mathf.Clamp(Time.unscaledTime - _lastPlayerPacketTime, 0f, 0.12f) * ts;
+                    Vector3 predictedPos = _playerTargetPos + _playerTargetVel * age;
+                    if ((_playerCurrPos - predictedPos).sqrMagnitude > 2500f)
+                    {
+                        _playerCurrPos = predictedPos;
+                        _playerCurrRot = _playerTargetRot;
+                        _playerSmoothVel = Vector3.zero;
+                    }
+                    else if (dt > 0f)
+                    {
+                        _playerCurrPos = Vector3.SmoothDamp(_playerCurrPos, predictedPos, ref _playerSmoothVel, 0.055f, Mathf.Infinity, dt);
+                        _playerCurrRot = Quaternion.Slerp(_playerCurrRot, _playerTargetRot, rotT);
+                    }
 
                     hasWorldPose = AstroSyncHelper.TryToWorld(_playerRefBodyId, _playerCurrPos, _playerCurrRot, out worldPos, out worldRot);
                 }
@@ -755,24 +860,18 @@ namespace OWDirectMP.Mod
                     _flashlight.enabled = flashOn || lanternOn;
                     if (flashOn)
                     {
-                        _flashlight.color = new Color(1f, 0.96f, 0.88f, 1f);
-                        _flashlight.range = 30f;
-                        _flashlight.spotAngle = 55f;
-                        _flashlight.intensity = 2.0f;
+                        ApplyLightPreset(_flashlight, GetFlashlightPreset());
                     }
                     else if (lanternOn)
                     {
-                        _flashlight.color = new Color(0.55f, 1.0f, 0.72f, 1f);
-                        _flashlight.range = 40f;
-                        _flashlight.spotAngle = 45f;
-                        _flashlight.intensity = 2.4f;
+                        ApplyLightPreset(_flashlight, GetLanternPreset());
                     }
                     if (_flashlightBulb != null && _flashlightBulb.activeSelf != flashOn)
                         _flashlightBulb.SetActive(flashOn);
 
                     UpdatePlayerAnimator(dt, jetpackOn);
 
-                    if (cam != null)
+                    if (cam != null && !_spectatorHideHead)
                         Billboard(_playerNameTagTransform, cam.transform);
                 }
                 else if (_playerRoot.activeSelf)
@@ -793,8 +892,19 @@ namespace OWDirectMP.Mod
             }
             else if (_hasShipState)
             {
-                _shipCurrPos = Vector3.Lerp(_shipCurrPos, _shipTargetPos, t);
-                _shipCurrRot = Quaternion.Slerp(_shipCurrRot, _shipTargetRot, t);
+                float shipAge = Mathf.Clamp(Time.unscaledTime - _lastShipPacketTime, 0f, 0.12f) * ts;
+                Vector3 shipPred = _shipTargetPos + _shipTargetVel * shipAge;
+                if ((_shipCurrPos - shipPred).sqrMagnitude > 2500f)
+                {
+                    _shipCurrPos = shipPred;
+                    _shipCurrRot = _shipTargetRot;
+                    _shipSmoothVel = Vector3.zero;
+                }
+                else if (dt > 0f)
+                {
+                    _shipCurrPos = Vector3.SmoothDamp(_shipCurrPos, shipPred, ref _shipSmoothVel, 0.06f, Mathf.Infinity, dt);
+                    _shipCurrRot = Quaternion.Slerp(_shipCurrRot, _shipTargetRot, rotT);
+                }
 
                 if (AstroSyncHelper.TryToWorld(_shipRefBodyId, _shipCurrPos, _shipCurrRot, out Vector3 shipPos, out Quaternion shipRot))
                 {
@@ -1002,6 +1112,218 @@ namespace OWDirectMP.Mod
             return worldPos;
         }
 
+        public void SetFirstPersonSpectatorMode(bool hideHead)
+        {
+            if (_spectatorHideHead == hideHead)
+                return;
+            _spectatorHideHead = hideHead;
+            ApplyHeadVisibility();
+        }
+
+        public bool TryGetSpectatorPose(out Vector3 eyePos, out Quaternion eyeRot, out Vector3 bodyPos, out Quaternion bodyRot)
+        {
+            if (!_hasPlayerState || IsDead || _playerRoot == null)
+            {
+                eyePos = Vector3.zero;
+                eyeRot = Quaternion.identity;
+                bodyPos = Vector3.zero;
+                bodyRot = Quaternion.identity;
+                return false;
+            }
+
+            if (_playerRoot.activeInHierarchy)
+            {
+                bodyPos = _playerRoot.transform.position;
+                bodyRot = _playerRoot.transform.rotation;
+            }
+            else if (!TryGetPlayerWorldLocation(out bodyPos, out bodyRot, out _))
+            {
+                eyePos = Vector3.zero;
+                eyeRot = Quaternion.identity;
+                return false;
+            }
+
+            eyePos = bodyPos + bodyRot * new Vector3(0f, 0.84f, 0.08f);
+            eyeRot = bodyRot;
+            return true;
+        }
+
+        private void ApplyHeadVisibility()
+        {
+            bool visible = !_spectatorHideHead;
+            for (int i = 0; i < _headRenderers.Count; i++)
+            {
+                Renderer? r = _headRenderers[i];
+                if (r != null && r.enabled != visible)
+                    r.enabled = visible;
+            }
+            if (_playerNameTagTransform != null && _playerNameTagTransform.gameObject.activeSelf != visible)
+                _playerNameTagTransform.gameObject.SetActive(visible);
+        }
+
+        private static bool IsRendererOnHeadHierarchy(Transform tf, Transform stopAt)
+        {
+            Transform? cur = tf;
+            while (cur != null && cur != stopAt)
+            {
+                if (cur.name.Contains(ModelTemplateCache.HeadTag))
+                    return true;
+                cur = cur.parent;
+            }
+            return false;
+        }
+
+        private static void ApplyLightPreset(Light dst, in LightPreset preset)
+        {
+            if (dst == null || !preset.Valid)
+                return;
+            dst.color = preset.Color;
+            dst.range = preset.Range;
+            dst.spotAngle = preset.SpotAngle;
+            dst.intensity = preset.Intensity;
+            dst.bounceIntensity = preset.BounceIntensity;
+            dst.cookie = preset.Cookie;
+            dst.shadows = preset.Shadows;
+            dst.shadowStrength = preset.ShadowStrength;
+        }
+
+        private static LightPreset GetFlashlightPreset()
+        {
+            if (_cachedFlashlightPreset.Valid)
+                return _cachedFlashlightPreset;
+
+            try
+            {
+                Flashlight? localFlash = Locator.GetFlashlight();
+                OWLight2[]? lights = localFlash?.GetLights();
+                if (lights != null)
+                {
+                    OWLight2? bestOwLight = null;
+                    Light? bestLight = null;
+                    for (int i = 0; i < lights.Length; i++)
+                    {
+                        OWLight2? owl = lights[i];
+                        Light? l = owl != null ? owl.GetLight() : null;
+                        if (l == null) continue;
+                        if (l.type == LightType.Spot)
+                        {
+                            bestOwLight = owl;
+                            bestLight = l;
+                            break;
+                        }
+                        if (bestLight == null)
+                        {
+                            bestOwLight = owl;
+                            bestLight = l;
+                        }
+                    }
+
+                    if (bestLight != null)
+                    {
+                        float intensity = ReadOwLightBaseIntensity(bestOwLight, bestLight);
+                        _cachedFlashlightPreset = new LightPreset
+                        {
+                            Valid = true,
+                            Color = bestLight.color,
+                            Range = bestLight.range > 1f ? bestLight.range : 30f,
+                            SpotAngle = bestLight.spotAngle > 5f ? bestLight.spotAngle : 55f,
+                            Intensity = intensity > 0.01f ? intensity : 1.25f,
+                            BounceIntensity = bestLight.bounceIntensity,
+                            Cookie = bestLight.cookie,
+                            Shadows = bestLight.shadows,
+                            ShadowStrength = bestLight.shadowStrength
+                        };
+                        return _cachedFlashlightPreset;
+                    }
+                }
+            }
+            catch { }
+
+            return new LightPreset
+            {
+                Valid = true,
+                Color = new Color(1f, 0.96f, 0.88f, 1f),
+                Range = 30f,
+                SpotAngle = 55f,
+                Intensity = 1.25f,
+                BounceIntensity = 1f,
+                Shadows = LightShadows.None,
+                ShadowStrength = 0.8f
+            };
+        }
+
+        private static LightPreset GetLanternPreset()
+        {
+            if (_cachedLanternPreset.Valid)
+                return _cachedLanternPreset;
+
+            try
+            {
+                DreamLanternController? ctrl = Locator.GetDreamWorldController()?.GetPlayerLantern()?.GetLanternController();
+                if (ctrl == null)
+                {
+                    foreach (var cand in Resources.FindObjectsOfTypeAll<DreamLanternController>())
+                    {
+                        if (cand != null && cand.gameObject.scene.IsValid())
+                        {
+                            ctrl = cand;
+                            break;
+                        }
+                    }
+                }
+
+                if (ctrl != null)
+                {
+                    OWLight2? owLight = ctrl.GetLight() ?? (LanternLightField?.GetValue(ctrl) as OWLight2);
+                    Light? l = owLight != null ? owLight.GetLight() : null;
+                    if (l != null)
+                    {
+                        float maxRange = LanternMaxRangeField != null ? (float)LanternMaxRangeField.GetValue(ctrl) : 30f;
+                        float minAngle = LanternMinAngleField != null ? (float)LanternMinAngleField.GetValue(ctrl) : 30f;
+                        float intensity = ReadOwLightBaseIntensity(owLight, l);
+                        _cachedLanternPreset = new LightPreset
+                        {
+                            Valid = true,
+                            Color = l.color,
+                            Range = maxRange > 1f ? maxRange : (l.range > 1f ? l.range : 30f),
+                            SpotAngle = minAngle > 5f ? minAngle : (l.spotAngle > 5f ? l.spotAngle : 30f),
+                            Intensity = intensity > 0.01f ? intensity : 1.4f,
+                            BounceIntensity = l.bounceIntensity,
+                            Cookie = l.cookie,
+                            Shadows = l.shadows,
+                            ShadowStrength = l.shadowStrength
+                        };
+                        return _cachedLanternPreset;
+                    }
+                }
+            }
+            catch { }
+
+            return new LightPreset
+            {
+                Valid = true,
+                Color = new Color(0.55f, 1.0f, 0.72f, 1f),
+                Range = 30f,
+                SpotAngle = 30f,
+                Intensity = 1.4f,
+                BounceIntensity = 1f,
+                Shadows = LightShadows.None,
+                ShadowStrength = 0.8f
+            };
+        }
+
+        private static float ReadOwLightBaseIntensity(OWLight2? owLight, Light unityLight)
+        {
+            if (owLight != null)
+            {
+                float gameplayInt = OwLightGameplayIntensityField != null ? (float)OwLightGameplayIntensityField.GetValue(owLight) : 0f;
+                float intScale = OwLightIntensityScaleField != null ? (float)OwLightIntensityScaleField.GetValue(owLight) : 1f;
+                if (gameplayInt > 0.01f)
+                    return gameplayInt * (intScale > 0.01f ? intScale : 1f);
+            }
+            return unityLight.intensity;
+        }
+
         public void Destroy()
         {
             _activeProxies.Remove(this);
@@ -1028,11 +1350,20 @@ namespace OWDirectMP.Mod
                 _fallbackHelmetVisor.SetActive(wearingSuit);
             if (_fallbackJetpackPack != null && _fallbackJetpackPack.activeSelf != wearingSuit)
                 _fallbackJetpackPack.SetActive(wearingSuit);
+            if (_spectatorHideHead)
+                ApplyHeadVisibility();
+        }
+
+        public static void ClearLightPresets()
+        {
+            _cachedFlashlightPreset = default;
+            _cachedLanternPreset = default;
         }
 
         private void ClearPlayerVisual()
         {
             _playerThrusterRenderers.Clear();
+            _headRenderers.Clear();
             _suitedVisualGroup = null;
             _unsuitedVisualGroup = null;
             _fallbackHelmetVisor = null;

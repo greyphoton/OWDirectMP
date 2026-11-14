@@ -14,6 +14,7 @@ public sealed class GameServer
     private readonly ConcurrentDictionary<uint, ProbeStatePacket> _activeProbes = new();
     private readonly ConcurrentDictionary<string, RaftSyncPacket> _raftStates = new();
     private readonly ConcurrentDictionary<uint, PassengerSyncPacket> _passengerStates = new();
+    private readonly ConcurrentDictionary<string, GhostSyncPacket> _ghostStates = new();
     private readonly HashSet<string> _revealedFacts = new(StringComparer.Ordinal);
     private readonly Dictionary<string, WorldObjectStatePacket> _objectStates = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ItemSocketSyncPacket> _itemSockets = new(StringComparer.Ordinal);
@@ -24,6 +25,7 @@ public sealed class GameServer
     private double _loopElapsedSeconds;
     private int _loopCount = 1;
     private DateTime _lastTickUtc = DateTime.UtcNow;
+    private DateTime _lastAutoResetUtc = DateTime.MinValue;
 
     public GameServer(int port)
     {
@@ -122,6 +124,8 @@ public sealed class GameServer
         }
 
         ClearTransientLoopState();
+        foreach (var s in _sessions.Values)
+            s.SetDead(false);
 
         if (broadcast)
         {
@@ -140,6 +144,28 @@ public sealed class GameServer
         _raftStates.Clear();
         _passengerStates.Clear();
         _activeProbes.Clear();
+        _ghostStates.Clear();
+    }
+
+    private void CheckAllPlayersDeadAndReset()
+    {
+        var joined = _sessions.Values.Where(s => s.IsJoined).ToList();
+        if (joined.Count == 0 || !joined.All(s => s.IsDead))
+            return;
+
+        lock (_loopLock)
+        {
+            if ((DateTime.UtcNow - _lastAutoResetUtc).TotalSeconds < 2.5)
+                return;
+            // Re-verify inside lock so near-simultaneous death packets trigger once
+            joined = _sessions.Values.Where(s => s.IsJoined).ToList();
+            if (joined.Count == 0 || !joined.All(s => s.IsDead))
+                return;
+            _lastAutoResetUtc = DateTime.UtcNow;
+        }
+
+        Log($"All {joined.Count} player(s) dead -> auto-restarting shared time loop");
+        ResetLoop(broadcast: true);
     }
 
     private async Task AcceptLoopAsync(CancellationToken ct)
@@ -262,6 +288,11 @@ public sealed class GameServer
                             session.EnqueueSend(PacketSerializer.SerializeProbeState(probe));
                     }
 
+                    foreach (var ghost in _ghostStates.Values)
+                    {
+                        session.EnqueueSend(PacketSerializer.SerializeGhostSync(ghost));
+                    }
+
                     BroadcastToAll(PacketSerializer.SerializePlayerJoined(new PlayerJoinedPacket
                     {
                         PlayerId = session.PlayerId,
@@ -278,7 +309,12 @@ public sealed class GameServer
                     {
                         var state = PacketSerializer.DeserializePlayerState(pkt.Payload);
                         state.PlayerId = session.PlayerId;
+                        bool nowDead = (state.Flags & PlayerStateFlags.IsDead) != 0;
+                        bool prevDead = session.IsDead;
+                        session.SetDead(nowDead);
                         BroadcastToAll(PacketSerializer.SerializePlayerState(state), excludePlayerId: session.PlayerId);
+                        if (nowDead && !prevDead)
+                            CheckAllPlayersDeadAndReset();
                         break;
                     }
 
@@ -372,6 +408,27 @@ public sealed class GameServer
                                 BroadcastToAll(PacketSerializer.SerializePlayerAction(action), excludePlayerId: session.PlayerId);
                             }
                         }
+                        else if (action.ActionType == PlayerActionType.SpawnFriend)
+                        {
+                            byte[] spawnBytes = PacketSerializer.SerializePlayerAction(action);
+                            if (action.TargetPlayerId != 0 && _sessions.TryGetValue(action.TargetPlayerId, out var target) && target.IsJoined)
+                            {
+                                target.SetDead(false);
+                                target.EnqueueSend(spawnBytes);
+                            }
+                            else
+                            {
+                                foreach (var s in _sessions.Values)
+                                {
+                                    if (s.IsJoined && s.PlayerId != session.PlayerId && s.IsDead)
+                                    {
+                                        s.SetDead(false);
+                                        s.EnqueueSend(spawnBytes);
+                                    }
+                                }
+                            }
+                            Log($"Player '{session.PlayerName}' triggered SpawnFriend inside ship");
+                        }
                         break;
                     }
 
@@ -437,6 +494,18 @@ public sealed class GameServer
                         else
                             _passengerStates.TryRemove(session.PlayerId, out _);
                         BroadcastToAll(PacketSerializer.SerializePassengerSync(pax), excludePlayerId: session.PlayerId);
+                        break;
+                    }
+
+                    case PacketType.GhostSync:
+                    {
+                        var ghost = PacketSerializer.DeserializeGhostSync(pkt.Payload);
+                        ghost.OwnerPlayerId = session.PlayerId;
+                        if (!string.IsNullOrWhiteSpace(ghost.GhostPath))
+                        {
+                            _ghostStates[ghost.GhostPath] = ghost;
+                            BroadcastToAll(PacketSerializer.SerializeGhostSync(ghost), excludePlayerId: session.PlayerId);
+                        }
                         break;
                     }
 
@@ -516,7 +585,7 @@ public sealed class GameServer
             if (_sessions.Values.Any(s => s.IsJoined))
             {
                 (float elapsed, int loopCount) = GetLoopState();
-                if (sw.Elapsed.TotalSeconds - lastSyncBroadcast >= 5.0)
+                if (sw.Elapsed.TotalSeconds - lastSyncBroadcast >= 2.0)
                 {
                     lastSyncBroadcast = sw.Elapsed.TotalSeconds;
                     BroadcastToAll(PacketSerializer.SerializeTimeLoopSync(new TimeLoopSyncPacket
@@ -626,6 +695,7 @@ public sealed class GameServer
                 PlayerId = session.PlayerId,
                 Reason = reason
             }), excludePlayerId: session.PlayerId);
+            CheckAllPlayersDeadAndReset();
         }
 
         await session.DisposeAsync();

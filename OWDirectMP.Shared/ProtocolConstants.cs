@@ -9,7 +9,7 @@ namespace OWDirectMP.Shared
         public const int MaxNameLength = 32;
         public const int MaxChatLength = 256;
         public const int MaxPathLength = 512;
-        public const int TickRateHz = 20;
+        public const int TickRateHz = 50;
         public const int HeartbeatIntervalMs = 2000;
         public const int ClientTimeoutMs = 12000;
         public const float LoopDurationSeconds = 1320f;

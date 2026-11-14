@@ -18,6 +18,7 @@ namespace OWDirectMP.Mod
         public const string ThrusterTag = "__OWMP_THRUSTER";
         public const string SuitedGroupTag = "__OWMP_SUITED_GROUP";
         public const string UnsuitedGroupTag = "__OWMP_UNSUITED_GROUP";
+        public const string HeadTag = "__OWMP_HEAD";
 
         private static readonly BindingFlags PrivateInstance = BindingFlags.Instance | BindingFlags.NonPublic;
 
@@ -298,6 +299,12 @@ namespace OWDirectMP.Mod
             Dictionary<Transform, Transform> map)
         {
             var dstObj = new GameObject(src.name);
+            int probeOnlyLayer = LayerMask.NameToLayer("VisibleToProbe");
+            bool isHeadPart = (probeOnlyLayer >= 0 && src.gameObject.layer == probeOnlyLayer) ||
+                IsHeadPartName(src.name);
+            if (isHeadPart && !dstObj.name.Contains(HeadTag))
+                dstObj.name += HeadTag;
+
             dstObj.layer = 0; // Default layer visible to player cameras
             dstObj.transform.SetParent(dstParent, false);
             dstObj.transform.localPosition = src.localPosition;
@@ -422,6 +429,21 @@ namespace OWDirectMP.Mod
             }
 
             return hasBounds;
+        }
+
+        private static bool IsHeadPartName(string name)
+        {
+            if (string.IsNullOrEmpty(name))
+                return false;
+            if (name.IndexOf("Flashlight", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                name.IndexOf("Headlight", StringComparison.OrdinalIgnoreCase) >= 0)
+                return false;
+            return name.IndexOf("Head", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   name.IndexOf("Helmet", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   name.IndexOf("Visor", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   name.IndexOf("Neck", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   name.IndexOf("Hat", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                   name.IndexOf("Eye", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
         private static bool ShouldPruneSubtree(Transform node)

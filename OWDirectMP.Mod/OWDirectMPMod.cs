@@ -36,8 +36,24 @@ namespace OWDirectMP.Mod
         private ShipThrusterModel? _cachedShipThruster;
 
         private bool _isPassenger;
-        private uint _hostShipPlayerId;
         private Vector3 _passengerLocalSeatPos = new Vector3(0.6f, 0.2f, -0.8f);
+
+        private GameObject? _spectatorCamObj;
+        private Camera? _spectatorCamera;
+        private uint _spectatingPlayerId;
+        private bool _spectateThirdPerson;
+        private float _spectateYaw;
+        private float _spectatePitch = 15f;
+        private float _spectateOrbitDist = 4.2f;
+        private float _serverLoopElapsed;
+        private bool _hasServerLoopSync;
+
+        private readonly List<GhostSyncPacket> _ghostSyncBuffer = new List<GhostSyncPacket>(16);
+        private readonly List<NetEvent> _drainedEvents = new List<NetEvent>(64);
+        private readonly Dictionary<uint, int> _lastPlayerStateIdx = new Dictionary<uint, int>();
+        private readonly Dictionary<uint, int> _lastShipStateIdx = new Dictionary<uint, int>();
+        private readonly Dictionary<uint, int> _lastProbeStateIdx = new Dictionary<uint, int>();
+        private readonly Dictionary<string, int> _lastGhostSyncIdx = new Dictionary<string, int>(StringComparer.Ordinal);
 
         private void Start()
         {
@@ -45,6 +61,8 @@ namespace OWDirectMP.Mod
             ModHelper.Console.WriteLine($"[OWDirectMP] Loaded v{ModHelper.Manifest.Version} (Shared World TCP)", MessageType.Success);
 
             SharedWorldManager.EnsureHarmonyPatched();
+            SharedWorldManager.ShouldInterceptSoloDeath = ShouldInterceptSoloDeath;
+            SharedWorldManager.OnSoloDeathIntercepted = EnterSpectatorMode;
             SharedWorldManager.OnLocalFactRevealed += HandleLocalFactRevealed;
             SharedWorldManager.OnLocalWorldObjectChanged += HandleLocalWorldObjectChanged;
             SharedWorldManager.OnLocalItemSocketChanged += HandleLocalItemSocketChanged;
@@ -90,15 +108,19 @@ namespace OWDirectMP.Mod
 
         private void OnSceneLoaded(OWScene oldScene, OWScene newScene)
         {
+            ExitSpectatorMode();
+            SharedWorldManager.IsSharedLoopRestarting = false;
             _cachedJetpack = null;
             _cachedShipThruster = null;
             _wasLocalProbeLaunched = false;
+            _serverLoopElapsed = 0f;
+            _hasServerLoopSync = false;
+            RemotePlayerProxy.ClearLightPresets();
 
             if (IsPlayableScene(newScene))
             {
                 _inPlayableScene = true;
                 _isPassenger = false;
-                _hostShipPlayerId = 0;
                 if (_menuUI != null)
                     _menuUI.IsPassengerMode = false;
 
@@ -123,7 +145,7 @@ namespace OWDirectMP.Mod
             {
                 _inPlayableScene = false;
                 _isPassenger = false;
-                _hostShipPlayerId = 0;
+                _ghostSyncBuffer.Clear();
                 AstroSyncHelper.ClearCache();
                 SharedWorldManager.ClearCaches();
                 SharedWorldManager.ClearLoopState();
@@ -148,11 +170,8 @@ namespace OWDirectMP.Mod
             _menuUI.OnConnectClicked += ConnectToServer;
             _menuUI.OnDisconnectClicked += () => _netClient.Disconnect("User disconnected");
             _menuUI.OnSendChat += SendChat;
-            _menuUI.OnSyncLoopClicked += PushLoopSyncToServer;
-            _menuUI.OnWarpToFriendClicked += () => WarpToFriend(toShip: false);
-            _menuUI.OnBoardFriendShipClicked += EnterPassengerMode;
+            _menuUI.OnSpawnFriendClicked += TriggerSpawnFriend;
             _menuUI.OnExitPassengerShipClicked += ExitPassengerShip;
-            _menuUI.OnSharedLoopRestartClicked += TriggerSharedLoopRestart;
         }
 
         private void DestroyUI()
@@ -192,7 +211,281 @@ namespace OWDirectMP.Mod
             }));
         }
 
-        private void PushLoopSyncToServer()
+        private void LogInfo(string msg) => ModHelper.Console.WriteLine(msg, MessageType.Info);
+
+        private bool ShouldInterceptSoloDeath(DeathManager dm)
+        {
+            if (!_netClient.IsJoined || SharedWorldManager.IsSharedLoopRestarting)
+                return false;
+            if (SharedWorldManager.CheckShouldWakeInDreamWorld(dm))
+                return false;
+            return true;
+        }
+
+        private void EnterSpectatorMode()
+        {
+            if (SharedWorldManager.IsLocalSpectating)
+                return;
+
+            ExitPassengerShip();
+            _isPassenger = false;
+            if (_menuUI != null)
+                _menuUI.IsPassengerMode = false;
+            SharedWorldManager.PrepareSpectatorState();
+
+            OWCamera? playerCam = Locator.GetPlayerCamera();
+            Camera? playerMainCam = playerCam != null ? playerCam.mainCamera : null;
+
+            if (_spectatorCamObj == null)
+            {
+                _spectatorCamObj = new GameObject("OWDirectMP_SpectatorCam");
+                DontDestroyOnLoad(_spectatorCamObj);
+                _spectatorCamera = _spectatorCamObj.AddComponent<Camera>();
+                _spectatorCamera.clearFlags = CameraClearFlags.Skybox;
+                _spectatorCamera.nearClipPlane = playerMainCam != null ? Mathf.Max(0.05f, playerMainCam.nearClipPlane) : 0.1f;
+                _spectatorCamera.farClipPlane = playerMainCam != null ? playerMainCam.farClipPlane : 20000f;
+                _spectatorCamera.fieldOfView = playerMainCam != null ? playerMainCam.fieldOfView : 75f;
+                _spectatorCamera.cullingMask = playerMainCam != null ? playerMainCam.cullingMask : ~0;
+                _spectatorCamera.depth = 50f;
+            }
+            else if (_spectatorCamera != null)
+            {
+                _spectatorCamera.enabled = true;
+            }
+
+            _spectateThirdPerson = false;
+            _spectateYaw = 0f;
+            _spectatePitch = 15f;
+            _spectatingPlayerId = 0;
+            SelectNextLivingSpectatorTarget(1);
+
+            if (_menuUI == null || !_menuUI.IsMenuOpen)
+            {
+                OWInput.ChangeInputMode(InputMode.None);
+                Cursor.lockState = CursorLockMode.Locked;
+                Cursor.visible = false;
+            }
+
+            _menuUI?.AddChatLine("[Co-op] You died! Spectating living friend(s). [C] Switch 1st/3rd person, [Space] Switch friend.");
+        }
+
+        private void ExitSpectatorMode()
+        {
+            if (SharedWorldManager.IsLocalSpectating)
+                SharedWorldManager.IsLocalSpectating = false;
+
+            foreach (var proxy in _proxies.Values)
+                proxy.SetFirstPersonSpectatorMode(false);
+
+            if (_spectatorCamObj != null)
+            {
+                Destroy(_spectatorCamObj);
+                _spectatorCamObj = null;
+                _spectatorCamera = null;
+            }
+
+            OWCamera? playerCam = Locator.GetPlayerCamera();
+            if (playerCam != null && playerCam.mainCamera != null)
+                playerCam.mainCamera.enabled = true;
+
+            _menuUI?.SetHudBanner(null);
+        }
+
+        private bool SelectNextLivingSpectatorTarget(int step)
+        {
+            var living = new List<RemotePlayerProxy>();
+            foreach (var proxy in _proxies.Values)
+            {
+                if (!proxy.IsDead && proxy.HasPlayerState)
+                    living.Add(proxy);
+            }
+
+            if (living.Count == 0)
+            {
+                _spectatingPlayerId = 0;
+                return false;
+            }
+
+            living.Sort((a, b) => a.PlayerId.CompareTo(b.PlayerId));
+            int curIdx = -1;
+            for (int i = 0; i < living.Count; i++)
+            {
+                if (living[i].PlayerId == _spectatingPlayerId)
+                {
+                    curIdx = i;
+                    break;
+                }
+            }
+
+            int nextIdx = curIdx < 0
+                ? 0
+                : (curIdx + step + living.Count * 4) % living.Count;
+            _spectatingPlayerId = living[nextIdx].PlayerId;
+            return true;
+        }
+
+        private void UpdateSpectatorCamera()
+        {
+            if (!SharedWorldManager.IsLocalSpectating)
+                return;
+
+            OWCamera? playerCam = Locator.GetPlayerCamera();
+            if (playerCam != null && playerCam.mainCamera != null && playerCam.mainCamera.enabled)
+                playerCam.mainCamera.enabled = false;
+
+            AudioListener.volume = 1f;
+            var pauseListener = Locator.GetPauseCommandListener();
+            if (pauseListener != null && pauseListener.enabled)
+                pauseListener.enabled = false;
+
+            bool menuOpen = _menuUI != null && _menuUI.IsMenuOpen;
+            if (!menuOpen && !OWTime.IsPaused())
+            {
+                Keyboard? kb = Keyboard.current;
+                if (kb != null)
+                {
+                    if (kb[Key.C].wasPressedThisFrame || kb[Key.Tab].wasPressedThisFrame)
+                        _spectateThirdPerson = !_spectateThirdPerson;
+                    if (kb[Key.Space].wasPressedThisFrame || kb[Key.RightArrow].wasPressedThisFrame)
+                        SelectNextLivingSpectatorTarget(1);
+                    else if (kb[Key.LeftArrow].wasPressedThisFrame)
+                        SelectNextLivingSpectatorTarget(-1);
+                }
+
+                Mouse? mouse = Mouse.current;
+                if (mouse != null && _spectateThirdPerson)
+                {
+                    Vector2 delta = mouse.delta.ReadValue();
+                    _spectateYaw += delta.x * 0.18f;
+                    _spectatePitch = Mathf.Clamp(_spectatePitch - delta.y * 0.14f, -70f, 80f);
+                    float scroll = mouse.scroll.ReadValue().y;
+                    if (Mathf.Abs(scroll) > 0.01f)
+                        _spectateOrbitDist = Mathf.Clamp(_spectateOrbitDist - Mathf.Sign(scroll) * 0.45f, 2.0f, 10.0f);
+                }
+            }
+
+            if (!_proxies.TryGetValue(_spectatingPlayerId, out RemotePlayerProxy? target) ||
+                target.IsDead ||
+                !target.HasPlayerState)
+            {
+                if (!SelectNextLivingSpectatorTarget(1) ||
+                    !_proxies.TryGetValue(_spectatingPlayerId, out target))
+                {
+                    foreach (var p in _proxies.Values)
+                        p.SetFirstPersonSpectatorMode(false);
+                    _menuUI?.SetHudBanner("YOU DIED — Waiting for Loop Reset or Spawn from a Friend...\n[F8] Menu",
+                        new Color(0.28f, 0.08f, 0.08f, 0.85f));
+                    return;
+                }
+            }
+
+            if (_spectatorCamObj != null &&
+                target.TryGetSpectatorPose(out Vector3 eyePos, out Quaternion eyeRot, out Vector3 bodyPos, out Quaternion bodyRot))
+            {
+                foreach (var p in _proxies.Values)
+                    p.SetFirstPersonSpectatorMode(p == target && !_spectateThirdPerson);
+
+                if (!_spectateThirdPerson)
+                {
+                    _spectatorCamObj.transform.SetPositionAndRotation(eyePos, eyeRot);
+                }
+                else
+                {
+                    Vector3 up = (bodyRot * Vector3.up).normalized;
+                    if (up.sqrMagnitude < 0.01f) up = Vector3.up;
+                    Vector3 fwd = Vector3.ProjectOnPlane(bodyRot * Vector3.forward, up).normalized;
+                    if (fwd.sqrMagnitude < 0.01f) fwd = Vector3.ProjectOnPlane(Vector3.forward, up).normalized;
+                    Quaternion baseFrame = Quaternion.LookRotation(fwd, up);
+                    Quaternion orbitRot = baseFrame * Quaternion.Euler(_spectatePitch, _spectateYaw, 0f);
+                    Vector3 focusPoint = bodyPos + up * 0.7f;
+                    Vector3 desiredPos = focusPoint - (orbitRot * Vector3.forward) * _spectateOrbitDist;
+
+                    int mask = LayerMask.GetMask("Default", "Terrain");
+                    if (mask == 0) mask = 1;
+                    if (Physics.Linecast(focusPoint, desiredPos, out RaycastHit hit, mask, QueryTriggerInteraction.Ignore))
+                        desiredPos = hit.point + (focusPoint - desiredPos).normalized * 0.25f;
+
+                    _spectatorCamObj.transform.position = desiredPos;
+                    _spectatorCamObj.transform.LookAt(focusPoint, up);
+                }
+            }
+
+            string viewMode = _spectateThirdPerson ? "3rd Person" : "1st Person";
+            string hint = (target.IsInShip || target.IsAtFlightConsole)
+                ? $"SPECTATING: {target.PlayerName} ({viewMode})  —  Waiting for {target.PlayerName} to Spawn You in Ship"
+                : $"SPECTATING: {target.PlayerName} ({viewMode})";
+            _menuUI?.SetHudBanner($"{hint}\n[C] / [Tab] Switch View   |   [Space] / [←][→] Next Friend   |   [F8] Menu",
+                new Color(0.08f, 0.14f, 0.24f, 0.85f));
+        }
+
+        private bool IsLocalPlayerInsideShip()
+        {
+            if (PlayerState.IsDead() || SharedWorldManager.IsLocalSpectating)
+                return false;
+            if (PlayerState.IsInsideShip() || PlayerState.AtFlightConsole() || SharedWorldManager.IsBuckledToSharedShip)
+                return true;
+
+            OWRigidbody? playerBody = Locator.GetPlayerBody();
+            OWRigidbody? shipBody = Locator.GetShipBody();
+            if (playerBody != null && shipBody != null)
+            {
+                Vector3 shipOffset = shipBody.transform.InverseTransformPoint(playerBody.GetPosition());
+                if (Mathf.Abs(shipOffset.x) < 2.2f && Mathf.Abs(shipOffset.y) < 2.2f && shipOffset.z > -3.2f && shipOffset.z < 2.6f)
+                    return true;
+            }
+            return false;
+        }
+
+        private RemotePlayerProxy? FindFirstDeadProxy()
+        {
+            foreach (var proxy in _proxies.Values)
+            {
+                if (proxy.IsDead)
+                    return proxy;
+            }
+            return null;
+        }
+
+        private void UpdateSpawnFriendUI()
+        {
+            if (_menuUI == null)
+                return;
+
+            RemotePlayerProxy? deadFriend = FindFirstDeadProxy();
+            bool localInShip = IsLocalPlayerInsideShip();
+            bool canSpawn = _netClient.IsJoined && localInShip && deadFriend != null;
+
+            string buttonLabel = deadFriend != null
+                ? $"Spawn Friend ({deadFriend.PlayerName})"
+                : "Spawn Friend";
+            string menuHint;
+            if (!_netClient.IsJoined)
+                menuHint = "Connect to a server to respawn fallen friends.";
+            else if (deadFriend == null)
+                menuHint = "All friends are alive. Enabled when a friend dies & you are inside the ship.";
+            else if (!localInShip)
+                menuHint = $"{deadFriend.PlayerName} is dead! Enter the Ship to enable Spawn Friend.";
+            else
+                menuHint = $"Ready: Spawn {deadFriend.PlayerName} inside your ship!";
+
+            _menuUI.SetSpawnFriendState(canSpawn, buttonLabel, menuHint);
+
+            if (!SharedWorldManager.IsLocalSpectating)
+            {
+                if (canSpawn && !_menuUI.IsMenuOpen)
+                {
+                    _menuUI.SetHudBanner(
+                        $"{deadFriend!.PlayerName.ToUpperInvariant()} IS DEAD — Press [{_toggleKey}] and click [Spawn Friend] inside the Ship!",
+                        new Color(0.16f, 0.28f, 0.12f, 0.85f));
+                }
+                else
+                {
+                    _menuUI.SetHudBanner(null);
+                }
+            }
+        }
+
+        private void TriggerSpawnFriend()
         {
             if (!_netClient.IsJoined)
             {
@@ -200,18 +493,90 @@ namespace OWDirectMP.Mod
                 return;
             }
 
-            float elapsed = TimeLoop.GetSecondsElapsed();
-            int count = TimeLoop.GetLoopCount();
-            _netClient.Send(PacketSerializer.SerializeTimeLoopSync(new TimeLoopSyncPacket
+            if (!IsLocalPlayerInsideShip())
             {
-                ElapsedSeconds = elapsed,
-                LoopCount = count,
-                ForceRestart = false
+                _menuUI?.AddChatLine("[Co-op] You must be alive inside the ship to Spawn Friend.");
+                return;
+            }
+
+            RemotePlayerProxy? deadFriend = FindFirstDeadProxy();
+            if (deadFriend == null)
+            {
+                _menuUI?.AddChatLine("[Co-op] No dead friends waiting to respawn.");
+                return;
+            }
+
+            _netClient.Send(PacketSerializer.SerializePlayerAction(new PlayerActionPacket
+            {
+                SourcePlayerId = _netClient.LocalPlayerId,
+                TargetPlayerId = deadFriend.PlayerId,
+                ActionType = PlayerActionType.SpawnFriend,
+                Message = _playerName
             }));
-            _menuUI?.AddChatLine($"[Local] Pushed loop sync (elapsed={elapsed:0.1}s, loop #{count}).");
+
+            _menuUI?.SetMenuOpen(false);
+            string msg = "Spawned dead friend(s) into the ship!";
+            _menuUI?.AddChatLine($"[Co-op] {msg}");
+            SharedWorldManager.PostNotification(msg.ToUpperInvariant(), 3f);
         }
 
-        private void LogInfo(string msg) => ModHelper.Console.WriteLine(msg, MessageType.Info);
+        private void HandleSpawnFriendAction(PlayerActionPacket action)
+        {
+            if (!PlayerState.IsDead() && !SharedWorldManager.IsLocalSpectating)
+                return;
+
+            RemotePlayerProxy? hostProxy = null;
+            if (action.SourcePlayerId != 0)
+                _proxies.TryGetValue(action.SourcePlayerId, out hostProxy);
+
+            if (hostProxy == null)
+            {
+                foreach (var p in _proxies.Values)
+                {
+                    if (!p.IsDead && (p.IsInShip || p.IsAtFlightConsole))
+                    {
+                        hostProxy = p;
+                        break;
+                    }
+                }
+            }
+
+            Vector3 shipPos = Vector3.zero;
+            Quaternion shipRot = Quaternion.identity;
+            int shipRefId = 0;
+            bool hasHostShip = hostProxy != null &&
+                (hostProxy.TryGetShipWorldLocation(out shipPos, out shipRot, out shipRefId) ||
+                 hostProxy.TryGetPlayerWorldLocation(out shipPos, out shipRot, out shipRefId)) &&
+                shipRefId > 1 && shipPos.sqrMagnitude > 100f;
+
+            _menuUI?.SetMenuOpen(false);
+            ExitSpectatorMode();
+            ExitLocalShipAndConsoles();
+
+            AstroObject? shipRefAstro = hasHostShip ? AstroSyncHelper.ResolveReference(shipRefId) : null;
+            if (hasHostShip && shipRefAstro != null)
+                SyncEnvironmentPreWarp(shipRefAstro, shipPos);
+
+            SharedWorldManager.ResetLocalDeathAndRespawnInShip(shipPos, shipRot);
+
+            OWRigidbody? localBody = Locator.GetPlayerBody();
+            if (localBody != null && hasHostShip && shipRefAstro != null)
+            {
+                Vector3 vel = hostProxy != null ? hostProxy.GetShipWorldVelocity() : Vector3.zero;
+                if (vel.sqrMagnitude < 0.01f && shipRefAstro.GetOWRigidbody() != null)
+                    vel = shipRefAstro.GetOWRigidbody().GetPointVelocity(localBody.GetPosition());
+                SyncEnvironmentPostWarp(localBody, shipRefAstro, localBody.GetPosition(), localBody.GetRotation(), vel);
+                Physics.SyncTransforms();
+            }
+
+            SharedWorldManager.ReapplyKnownStates();
+            SharedWorldManager.EnsureGameplayInputAndCameraReady(restoreCharacterMovement: true);
+
+            string sender = string.IsNullOrEmpty(action.Message) ? "Your friend" : action.Message;
+            string msg = $"{sender} respawned you inside the ship!";
+            _menuUI?.AddChatLine($"[Co-op] {msg}");
+            SharedWorldManager.PostNotification("RESPAWNED IN SHIP!", 4f);
+        }
 
         private void HandleLocalFactRevealed(string factId)
         {
@@ -252,108 +617,6 @@ namespace OWDirectMP.Mod
                 ActionType = PlayerActionType.SharedLoopRestart,
                 Message = _playerName
             }));
-        }
-
-        private void TriggerSharedLoopRestart()
-        {
-            if (_netClient.IsJoined && _sharedLoopReset)
-            {
-                _netClient.Send(PacketSerializer.SerializePlayerAction(new PlayerActionPacket
-                {
-                    SourcePlayerId = _netClient.LocalPlayerId,
-                    ActionType = PlayerActionType.SharedLoopRestart,
-                    Message = _playerName
-                }));
-            }
-
-            _menuUI?.SetMenuOpen(false);
-            SharedWorldManager.RunSuppressed(() =>
-            {
-                if (TimeLoop.IsTimeLoopEnabled())
-                    TimeLoop.RestartTimeLoop();
-            });
-        }
-
-        private void WarpToFriend(bool toShip)
-        {
-            if (!_netClient.IsJoined || _proxies.Count == 0)
-            {
-                _menuUI?.AddChatLine("[Local] No connected friends to warp to.");
-                return;
-            }
-
-            if (PlayerState.IsDead())
-            {
-                _menuUI?.AddChatLine("[Local] Cannot warp while dead.");
-                return;
-            }
-
-            OWRigidbody? localBody = Locator.GetPlayerBody();
-            if (localBody == null)
-                return;
-
-            foreach (var proxy in _proxies.Values)
-            {
-                Vector3 targetPos;
-                Quaternion targetRot;
-                int refId;
-                bool ok = toShip
-                    ? proxy.TryGetShipWorldLocation(out targetPos, out targetRot, out refId)
-                    : proxy.TryGetPlayerWorldLocation(out targetPos, out targetRot, out refId);
-
-                if (!ok && toShip)
-                    ok = proxy.TryGetPlayerWorldLocation(out targetPos, out targetRot, out refId);
-
-                // Wait until position & rotation are initialized properly
-                if (!ok || refId <= 1 || targetPos.sqrMagnitude <= 100f)
-                    continue;
-
-                // Close menu BEFORE exiting ship/consoles so RestorePreviousInputs() pops KeyboardInput cleanly first
-                _menuUI?.SetMenuOpen(false);
-                if (_isPassenger || SharedWorldManager.IsBuckledToSharedShip)
-                    ExitPassengerShip();
-                ExitLocalShipAndConsoles();
-
-                AstroObject? refAstro = AstroSyncHelper.ResolveReference(refId);
-                Vector3 up = (targetRot * Vector3.up).normalized;
-                if (up.sqrMagnitude < 0.1f) up = Vector3.up;
-                Vector3 destPos = toShip ? targetPos + up * 4.5f : targetPos + up * 0.2f;
-
-                if (toShip)
-                {
-                    int groundMask = LayerMask.GetMask("Default", "Terrain");
-                    if (groundMask == 0) groundMask = 1;
-                    if (Physics.Raycast(destPos + up * 4f, -up, out RaycastHit hit, 8f, groundMask))
-                    {
-                        destPos = hit.point + up * 1.5f;
-                    }
-                }
-
-                Vector3 matchVel = toShip ? proxy.GetShipWorldVelocity() : proxy.GetPlayerWorldVelocity();
-                if (matchVel.sqrMagnitude < 0.01f && refAstro != null && refAstro.GetOWRigidbody() != null)
-                {
-                    matchVel = refAstro.GetOWRigidbody().GetPointVelocity(destPos);
-                }
-
-                SharedWorldManager.SetWarpInvincible(2.5f);
-                SyncEnvironmentPreWarp(refAstro, destPos);
-
-                localBody.WarpToPositionRotation(destPos, targetRot);
-                localBody.SetVelocity(matchVel);
-                Physics.SyncTransforms();
-
-                SyncEnvironmentPostWarp(localBody, refAstro, destPos, targetRot, matchVel);
-                Physics.SyncTransforms();
-                SharedWorldManager.ReapplyKnownStates();
-                SharedWorldManager.EnsureGameplayInputAndCameraReady(restoreCharacterMovement: true);
-
-                string label = toShip ? $"{proxy.PlayerName}'s ship" : proxy.PlayerName;
-                _menuUI?.AddChatLine($"[Local] Warped to {label}.");
-                SharedWorldManager.PostNotification($"WARPED TO {label.ToUpperInvariant()}");
-                return;
-            }
-
-            _menuUI?.AddChatLine("[Local] Waiting for friend position data...");
         }
 
         private static void AddPlayerDetectorsToVolume(OWTriggerVolume? volume, GameObject? playerDet, GameObject? camDet)
@@ -538,115 +801,6 @@ namespace OWDirectMP.Mod
             return nearest;
         }
 
-        private void EnterPassengerMode()
-        {
-            if (!_netClient.IsJoined || _proxies.Count == 0)
-            {
-                _menuUI?.AddChatLine("[Local] No connected friends to board.");
-                return;
-            }
-
-            if (PlayerState.IsDead())
-            {
-                _menuUI?.AddChatLine("[Local] Cannot board while dead.");
-                return;
-            }
-
-            if (_isPassenger || SharedWorldManager.IsBuckledToSharedShip)
-            {
-                ExitPassengerShip();
-                return;
-            }
-
-            OWRigidbody? localBody = Locator.GetPlayerBody();
-            OWRigidbody? sharedShip = Locator.GetShipBody();
-            if (localBody == null) return;
-            if (sharedShip == null)
-            {
-                _menuUI?.AddChatLine("[Local] Shared ship is unavailable right now.");
-                return;
-            }
-
-            foreach (var proxy in _proxies.Values)
-            {
-                // Close menu BEFORE exiting cockpit/attach points so input stack pops KeyboardInput first
-                _menuUI?.SetMenuOpen(false);
-                if (PlayerState.InDreamWorld())
-                    SharedWorldManager.CompleteDreamExitImmediately(Locator.GetDreamWorldController());
-                ExitLocalShipAndConsoles();
-
-                SharedWorldManager.EnsureShipUnsuspended(sharedShip);
-
-                // If shared ship exists and friend's ship position is known, sync destination environment/sectors & move ship before buckling
-                if (!PlayerState.AtFlightConsole() &&
-                    proxy.TryGetShipWorldLocation(out Vector3 remoteShipPos, out Quaternion remoteShipRot, out int shipRefId) &&
-                    shipRefId > 1 && remoteShipPos.sqrMagnitude > 100f)
-                {
-                    AstroObject? shipRefAstro = AstroSyncHelper.ResolveReference(shipRefId);
-                    Vector3 shipVel = proxy.GetShipWorldVelocity();
-                    if (shipVel.sqrMagnitude < 0.01f && shipRefAstro != null && shipRefAstro.GetOWRigidbody() != null)
-                        shipVel = shipRefAstro.GetOWRigidbody().GetPointVelocity(remoteShipPos);
-
-                    bool shipMoved = (sharedShip.GetPosition() - remoteShipPos).sqrMagnitude > 25f;
-                    OWRigidbody? curPlayerBody = Locator.GetPlayerBody();
-                    bool playerFar = curPlayerBody == null || (curPlayerBody.GetPosition() - remoteShipPos).sqrMagnitude > 100f;
-
-                    if (shipMoved || playerFar)
-                    {
-                        SharedWorldManager.SetWarpInvincible(2.5f);
-                        SharedWorldManager.PostNotification("SYNCING TO FRIEND'S SHIP...", 2f);
-                        SyncEnvironmentPreWarp(shipRefAstro, remoteShipPos);
-
-                        if (shipMoved)
-                        {
-                            sharedShip.SetPosition(remoteShipPos);
-                            sharedShip.SetRotation(remoteShipRot);
-                            sharedShip.SetVelocity(shipVel);
-                            Physics.SyncTransforms();
-                        }
-
-                        if (curPlayerBody != null)
-                        {
-                            Vector3 cabinTarget = sharedShip.transform.TransformPoint(new Vector3(0f, 0.85f, -1.25f));
-                            curPlayerBody.WarpToPositionRotation(cabinTarget, sharedShip.GetRotation());
-                            curPlayerBody.SetVelocity(shipVel);
-                            Physics.SyncTransforms();
-                            SyncEnvironmentPostWarp(curPlayerBody, shipRefAstro, cabinTarget, sharedShip.GetRotation(), shipVel);
-                            Physics.SyncTransforms();
-                            SharedWorldManager.ReapplyKnownStates();
-                        }
-                    }
-                }
-
-                if (SharedWorldManager.ToggleSharedShipBuckle(warpInsideCabin: true))
-                {
-                    SharedWorldManager.EnsureGameplayInputAndCameraReady(restoreCharacterMovement: false);
-                    _isPassenger = true;
-                    _hostShipPlayerId = proxy.PlayerId;
-
-                    _netClient.Send(PacketSerializer.SerializePassengerSync(new PassengerSyncPacket
-                    {
-                        PassengerPlayerId = _netClient.LocalPlayerId,
-                        HostShipPlayerId = proxy.PlayerId,
-                        IsPassenger = true,
-                        LocalSeatPos = new NetVec3(0f, 0.85f, -1.25f)
-                    }));
-
-                    if (_menuUI != null)
-                    {
-                        _menuUI.IsPassengerMode = true;
-                        _menuUI.SetProximityPrompt($"[BUCKLED] Riding with {proxy.PlayerName} — Press [B] or [Space] to Unbuckle");
-                    }
-
-                    SharedWorldManager.PostNotification($"BOARDED & BUCKLED IN SHIP ({proxy.PlayerName.ToUpperInvariant()})");
-                    _menuUI?.AddChatLine($"[Co-op] Boarded shared ship and buckled to floor.");
-                    return;
-                }
-            }
-
-            _menuUI?.AddChatLine("[Local] Shared ship is unavailable right now.");
-        }
-
         private void ExitPassengerShip()
         {
             if (!_isPassenger && !SharedWorldManager.IsBuckledToSharedShip)
@@ -656,7 +810,6 @@ namespace OWDirectMP.Mod
             SharedWorldManager.UnbuckleFromSharedShip();
 
             _isPassenger = false;
-            _hostShipPlayerId = 0;
 
             if (_menuUI != null)
             {
@@ -908,10 +1061,15 @@ namespace OWDirectMP.Mod
                 proxy.Update(dt);
             }
 
+            UpdateSpectatorCamera();
+
+            if (_hasServerLoopSync && !OWTime.IsPaused())
+                _serverLoopElapsed = Mathf.Max(0f, _serverLoopElapsed + Time.deltaTime);
+
             // Handle [B] / [Space] buckle & unbuckle inside the shared ship
             Keyboard? kb = Keyboard.current;
             bool menuOpen = _menuUI != null && _menuUI.IsMenuOpen;
-            if (kb != null && !menuOpen && !OWTime.IsPaused() && !PlayerState.IsDead())
+            if (kb != null && !menuOpen && !OWTime.IsPaused() && !PlayerState.IsDead() && !SharedWorldManager.IsLocalSpectating)
             {
                 if (SharedWorldManager.IsBuckledToSharedShip)
                 {
@@ -932,10 +1090,20 @@ namespace OWDirectMP.Mod
                 }
             }
 
+            UpdateSpawnFriendUI();
             UpdateProximityAid();
             UpdatePlayerMarkers();
 
-            // 20 Hz local state transmission
+            if (_menuUI != null)
+            {
+                float displayElapsed = (_netClient.IsJoined && _hasServerLoopSync)
+                    ? _serverLoopElapsed
+                    : (TimeLoop.IsTimeLoopEnabled() ? TimeLoop.GetSecondsElapsed() : 0f);
+                bool showTimer = TimeLoop.IsTimeLoopEnabled() || (_netClient.IsJoined && _hasServerLoopSync);
+                _menuUI.UpdateLoopTimer(displayElapsed, showTimer);
+            }
+
+            // 50 Hz local state transmission
             if (_netClient.IsJoined)
             {
                 _sendAccumulator += Time.unscaledDeltaTime;
@@ -969,16 +1137,23 @@ namespace OWDirectMP.Mod
                 return;
             }
 
-            Camera? cam = Locator.GetActiveCamera()?.mainCamera ?? Camera.main;
+            Camera? cam = (SharedWorldManager.IsLocalSpectating && _spectatorCamera != null)
+                ? _spectatorCamera
+                : (Locator.GetActiveCamera()?.mainCamera ?? Camera.main);
             if (cam == null)
                 return;
 
             var playerTf = Locator.GetPlayerTransform();
-            Vector3 localPos = playerTf != null ? playerTf.position : cam.transform.position;
+            Vector3 localPos = (SharedWorldManager.IsLocalSpectating && _spectatorCamera != null)
+                ? _spectatorCamera.transform.position
+                : (playerTf != null ? playerTf.position : cam.transform.position);
 
             var markerList = new List<PlayerMarkerData>(_proxies.Count);
             foreach (var proxy in _proxies.Values)
             {
+                if (SharedWorldManager.IsLocalSpectating && !_spectateThirdPerson && proxy.PlayerId == _spectatingPlayerId)
+                    continue;
+
                 Vector3 targetPos;
                 Quaternion targetRot;
                 int refId;
@@ -1081,8 +1256,41 @@ namespace OWDirectMP.Mod
 
         private void DrainNetworkEvents()
         {
-            while (_netClient.TryDequeueEvent(out NetEvent ev))
+            _drainedEvents.Clear();
+            _lastPlayerStateIdx.Clear();
+            _lastShipStateIdx.Clear();
+            _lastProbeStateIdx.Clear();
+            _lastGhostSyncIdx.Clear();
+
+            while (_netClient.TryDequeueEvent(out NetEvent dequeued))
             {
+                int idx = _drainedEvents.Count;
+                _drainedEvents.Add(dequeued);
+
+                switch (dequeued.Type)
+                {
+                    case NetEventType.PlayerState:
+                        if (dequeued.Payload is PlayerStatePacket ps)
+                            _lastPlayerStateIdx[ps.PlayerId] = idx;
+                        break;
+                    case NetEventType.ShipState:
+                        if (dequeued.Payload is ShipStatePacket ss)
+                            _lastShipStateIdx[ss.PlayerId] = idx;
+                        break;
+                    case NetEventType.ProbeState:
+                        if (dequeued.Payload is ProbeStatePacket pr)
+                            _lastProbeStateIdx[pr.PlayerId] = idx;
+                        break;
+                    case NetEventType.GhostSync:
+                        if (dequeued.Payload is GhostSyncPacket gs && !string.IsNullOrEmpty(gs.GhostPath))
+                            _lastGhostSyncIdx[gs.GhostPath] = idx;
+                        break;
+                }
+            }
+
+            for (int i = 0; i < _drainedEvents.Count; i++)
+            {
+                NetEvent ev = _drainedEvents[i];
                 switch (ev.Type)
                 {
                     case NetEventType.ConnectedTcp:
@@ -1141,25 +1349,25 @@ namespace OWDirectMP.Mod
 
                         if (snap.ObjectStates != null)
                         {
-                            for (int i = 0; i < snap.ObjectStates.Count; i++)
+                            for (int j = 0; j < snap.ObjectStates.Count; j++)
                             {
-                                SharedWorldManager.ApplyWorldObjectState(snap.ObjectStates[i]);
+                                SharedWorldManager.ApplyWorldObjectState(snap.ObjectStates[j]);
                             }
                         }
 
                         if (snap.ItemSockets != null)
                         {
-                            for (int i = 0; i < snap.ItemSockets.Count; i++)
+                            for (int j = 0; j < snap.ItemSockets.Count; j++)
                             {
-                                SharedWorldManager.ApplyItemSocketSync(snap.ItemSockets[i]);
+                                SharedWorldManager.ApplyItemSocketSync(snap.ItemSockets[j]);
                             }
                         }
 
                         if (snap.Rafts != null)
                         {
-                            for (int i = 0; i < snap.Rafts.Count; i++)
+                            for (int j = 0; j < snap.Rafts.Count; j++)
                             {
-                                SharedWorldManager.ApplyRaftSync(snap.Rafts[i]);
+                                SharedWorldManager.ApplyRaftSync(snap.Rafts[j]);
                             }
                         }
                         break;
@@ -1176,6 +1384,17 @@ namespace OWDirectMP.Mod
                     {
                         var sock = (ItemSocketSyncPacket)ev.Payload!;
                         SharedWorldManager.ApplyItemSocketSync(sock);
+                        break;
+                    }
+
+                    case NetEventType.GhostSync:
+                    {
+                        var gs = (GhostSyncPacket)ev.Payload!;
+                        if (string.IsNullOrEmpty(gs.GhostPath) ||
+                            (_lastGhostSyncIdx.TryGetValue(gs.GhostPath, out int latestIdx) && i == latestIdx))
+                        {
+                            SharedWorldManager.ApplyGhostSync(gs);
+                        }
                         break;
                     }
 
@@ -1213,6 +1432,8 @@ namespace OWDirectMP.Mod
                     case NetEventType.ProbeState:
                     {
                         var probe = (ProbeStatePacket)ev.Payload!;
+                        if (_lastProbeStateIdx.TryGetValue(probe.PlayerId, out int latestIdx) && i != latestIdx)
+                            break;
                         if (_proxies.TryGetValue(probe.PlayerId, out RemotePlayerProxy? proxy))
                             proxy.ApplyProbeState(probe);
                         break;
@@ -1232,17 +1453,22 @@ namespace OWDirectMP.Mod
                             _menuUI?.AddChatLine($"[Aid] {msg}");
                             SharedWorldManager.PostNotification(msg.ToUpperInvariant(), 4f);
                         }
+                        else if (action.ActionType == PlayerActionType.SpawnFriend)
+                        {
+                            if (action.TargetPlayerId == 0 ||
+                                action.TargetPlayerId == _netClient.LocalPlayerId ||
+                                PlayerState.IsDead() ||
+                                SharedWorldManager.IsLocalSpectating)
+                            {
+                                HandleSpawnFriendAction(action);
+                            }
+                        }
                         else if (action.ActionType == PlayerActionType.SharedLoopRestart && _sharedLoopReset)
                         {
                             string sender = string.IsNullOrEmpty(action.Message) ? "A friend" : action.Message;
                             string msg = $"{sender} restarted the time loop!";
                             _menuUI?.AddChatLine($"[Loop] {msg}");
-                            SharedWorldManager.PostNotification(msg.ToUpperInvariant(), 3f);
-                            SharedWorldManager.RunSuppressed(() =>
-                            {
-                                if (TimeLoop.IsTimeLoopEnabled())
-                                    TimeLoop.RestartTimeLoop();
-                            });
+                            ApplyServerTimeLoop(0f, forceRestart: true);
                         }
                         break;
                     }
@@ -1275,6 +1501,8 @@ namespace OWDirectMP.Mod
                     case NetEventType.PlayerState:
                     {
                         var ps = (PlayerStatePacket)ev.Payload!;
+                        if (_lastPlayerStateIdx.TryGetValue(ps.PlayerId, out int latestIdx) && i != latestIdx)
+                            break;
                         if (_proxies.TryGetValue(ps.PlayerId, out RemotePlayerProxy? proxy))
                             proxy.ApplyPlayerState(ps);
                         break;
@@ -1283,6 +1511,8 @@ namespace OWDirectMP.Mod
                     case NetEventType.ShipState:
                     {
                         var ss = (ShipStatePacket)ev.Payload!;
+                        if (_lastShipStateIdx.TryGetValue(ss.PlayerId, out int latestIdx) && i != latestIdx)
+                            break;
                         if (_proxies.TryGetValue(ss.PlayerId, out RemotePlayerProxy? proxy))
                         {
                             proxy.ApplyShipState(ss);
@@ -1308,12 +1538,14 @@ namespace OWDirectMP.Mod
 
                     case NetEventType.Disconnected:
                         ClearAllProxies();
+                        _hasServerLoopSync = false;
                         _menuUI?.SetProximityPrompt(null);
                         _menuUI?.AddChatLine($"Disconnected: {ev.Text}");
                         RefreshPlayerListUI();
                         break;
                 }
             }
+            _drainedEvents.Clear();
         }
 
         private bool AnyRemoteAtFlightConsole()
@@ -1387,7 +1619,7 @@ namespace OWDirectMP.Mod
                     PlayerStateFlags flags = PlayerStateFlags.None;
                     if (jetpackOn) flags |= PlayerStateFlags.JetpackOn;
                     if (PlayerState.IsFlashlightOn()) flags |= PlayerStateFlags.FlashlightOn;
-                    if (PlayerState.IsDead()) flags |= PlayerStateFlags.IsDead;
+                    if (PlayerState.IsDead() || SharedWorldManager.IsLocalSpectating) flags |= PlayerStateFlags.IsDead;
                     if (localInShip) flags |= PlayerStateFlags.InShip;
                     if (PlayerState.AtFlightConsole()) flags |= PlayerStateFlags.AtFlightConsole;
                     if (PlayerState.IsWearingSuit()) flags |= PlayerStateFlags.WearingSuit;
@@ -1546,6 +1778,15 @@ namespace OWDirectMP.Mod
                     }
                 }
             }
+
+            if (PlayerState.InDreamWorld() && !PlayerState.IsDead() && !SharedWorldManager.IsLocalSpectating)
+            {
+                SharedWorldManager.CollectLocalGhostSyncs(_ghostSyncBuffer);
+                for (int i = 0; i < _ghostSyncBuffer.Count; i++)
+                {
+                    _netClient.Send(PacketSerializer.SerializeGhostSync(_ghostSyncBuffer[i]));
+                }
+            }
         }
 
         private void ApplyServerTimeLoop(float serverElapsed, bool forceRestart)
@@ -1555,11 +1796,31 @@ namespace OWDirectMP.Mod
 
             try
             {
-                if (forceRestart && TimeLoop.IsTimeLoopEnabled())
+                if (forceRestart)
                 {
-                    SharedWorldManager.RunSuppressed(() => TimeLoop.RestartTimeLoop());
+                    _serverLoopElapsed = 0f;
+                    _hasServerLoopSync = true;
+                    _menuUI?.SetMenuOpen(false);
+                    ExitSpectatorMode();
+                    SharedWorldManager.ResetLocalDeathStateForRestart();
+                    SharedWorldManager.IsSharedLoopRestarting = true;
+                    SharedWorldManager.PostNotification("TIME LOOP RESETTING FOR ALL PLAYERS...", 3f);
+
+                    SharedWorldManager.RunSuppressed(() =>
+                    {
+                        if (TimeLoop.IsTimeLoopEnabled())
+                            TimeLoop.RestartTimeLoop();
+                    });
+
+                    if (!LoadManager.IsBusy())
+                    {
+                        LoadManager.LoadScene(LoadManager.GetCurrentScene(), LoadManager.FadeType.ToBlack, 0.75f, false);
+                    }
                     return;
                 }
+
+                _serverLoopElapsed = Mathf.Max(0f, serverElapsed);
+                _hasServerLoopSync = true;
 
                 if (!TimeLoop.IsTimeFlowing())
                     return;
@@ -1603,11 +1864,14 @@ namespace OWDirectMP.Mod
 
         private void OnDestroy()
         {
+            SharedWorldManager.ShouldInterceptSoloDeath = null;
+            SharedWorldManager.OnSoloDeathIntercepted = null;
             SharedWorldManager.OnLocalFactRevealed -= HandleLocalFactRevealed;
             SharedWorldManager.OnLocalWorldObjectChanged -= HandleLocalWorldObjectChanged;
             SharedWorldManager.OnLocalItemSocketChanged -= HandleLocalItemSocketChanged;
             SharedWorldManager.OnLocalLoopRestarted -= HandleLocalLoopRestarted;
             LoadManager.OnCompleteSceneLoad -= OnSceneLoaded;
+            ExitSpectatorMode();
             ClearAllProxies();
             SharedWorldManager.ClearCaches();
             ModelTemplateCache.Clear();

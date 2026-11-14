@@ -20,6 +20,7 @@ namespace OWDirectMP.Shared
         PlayerAction = 16,
         RaftSync = 17,
         ItemSocketSync = 18,
-        PassengerSync = 19
+        PassengerSync = 19,
+        GhostSync = 20
     }
 }

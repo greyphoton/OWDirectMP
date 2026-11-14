@@ -79,6 +79,10 @@
       <HintPath>$(OWMLPath)\UnityEngine.AnimationModule.dll</HintPath>
       <Private>false</Private>
     </Reference>
+    <Reference Include="UnityEngine.AudioModule">
+      <HintPath>$(OWMLPath)\UnityEngine.AudioModule.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
     <Reference Include="Unity.InputSystem">
       <HintPath>$(OWMLPath)\Unity.InputSystem.dll</HintPath>
       <Private>false</Private>

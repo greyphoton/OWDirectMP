@@ -35,6 +35,16 @@ namespace OWDirectMP.Mod
         private Text _chatLogText;
         private Text _connectButtonText;
         private Image _connectButtonImage;
+        private Text? _loopTimerText;
+        private GameObject? _loopTimerBox;
+        private GameObject? _hudBannerBox;
+        private Text? _hudBannerText;
+        private Image? _hudBannerBg;
+        private Button? _spawnFriendButton;
+        private Image? _spawnFriendButtonImage;
+        private Text? _spawnFriendButtonText;
+        private Text? _spawnFriendHintText;
+        private int _lastDisplayedLoopSec = -1;
 
         private InputField _ipInput;
         private InputField _portInput;
@@ -48,10 +58,7 @@ namespace OWDirectMP.Mod
         public event Action<string, int, string>? OnConnectClicked;
         public event Action? OnDisconnectClicked;
         public event Action<string>? OnSendChat;
-        public event Action? OnSyncLoopClicked;
-        public event Action? OnWarpToFriendClicked;
-        public event Action? OnBoardFriendShipClicked;
-        public event Action? OnSharedLoopRestartClicked;
+        public event Action? OnSpawnFriendClicked;
         public event Action? OnExitPassengerShipClicked;
 
         public bool IsMenuOpen => _menuOpen;
@@ -131,6 +138,68 @@ namespace OWDirectMP.Mod
 
             if (hasText)
                 _proximityPromptText.text = promptText!;
+        }
+
+        public void UpdateLoopTimer(float elapsedSeconds, bool visible)
+        {
+            if (_loopTimerBox == null || _loopTimerText == null)
+                return;
+
+            if (_loopTimerBox.activeSelf != visible)
+                _loopTimerBox.SetActive(visible);
+
+            if (!visible)
+            {
+                _lastDisplayedLoopSec = -1;
+                return;
+            }
+
+            int totalSecs = Mathf.Max(0, Mathf.FloorToInt(elapsedSeconds));
+            if (totalSecs == _lastDisplayedLoopSec)
+                return;
+            _lastDisplayedLoopSec = totalSecs;
+
+            int mins = totalSecs / 60;
+            int secs = totalSecs % 60;
+            _loopTimerText.text = $"Loop {mins:00}:{secs:00}";
+        }
+
+        public void SetHudBanner(string? bannerText, Color? bgColor = null)
+        {
+            if (_hudBannerBox == null || _hudBannerText == null)
+                return;
+
+            bool hasText = !string.IsNullOrEmpty(bannerText);
+            if (_hudBannerBox.activeSelf != hasText)
+                _hudBannerBox.SetActive(hasText);
+
+            if (hasText)
+            {
+                _hudBannerText.text = bannerText!;
+                if (_hudBannerBg != null)
+                    _hudBannerBg.color = bgColor ?? new Color(0.06f, 0.09f, 0.14f, 0.84f);
+            }
+        }
+
+        public void SetSpawnFriendState(bool canSpawn, string buttonLabel, string menuHint)
+        {
+            if (_spawnFriendButton != null)
+                _spawnFriendButton.interactable = canSpawn;
+            if (_spawnFriendButtonText != null)
+                _spawnFriendButtonText.text = buttonLabel;
+            if (_spawnFriendButtonImage != null)
+            {
+                _spawnFriendButtonImage.color = canSpawn
+                    ? new Color(0.18f, 0.56f, 0.34f, 0.96f)
+                    : new Color(0.22f, 0.25f, 0.30f, 0.72f);
+            }
+            if (_spawnFriendHintText != null)
+            {
+                _spawnFriendHintText.text = menuHint;
+                _spawnFriendHintText.color = canSpawn
+                    ? new Color(0.55f, 1f, 0.70f)
+                    : new Color(0.75f, 0.80f, 0.86f);
+            }
         }
 
         public void UpdatePlayerMarkers(IReadOnlyList<PlayerMarkerData> markers, Camera? cam)
@@ -294,6 +363,8 @@ namespace OWDirectMP.Mod
                             OWInput.ChangeInputMode(InputMode.KeyboardInput);
                         _inputModePushed = true;
                     }
+                    Cursor.lockState = CursorLockMode.None;
+                    Cursor.visible = true;
                 }
                 catch { }
             }
@@ -304,7 +375,24 @@ namespace OWDirectMP.Mod
                 _nameInput?.DeactivateInputField();
                 _chatInput?.DeactivateInputField();
 
-                if (_inputModePushed || SharedWorldManager.GetPendingInputMode() == InputMode.KeyboardInput)
+                if (SharedWorldManager.IsLocalSpectating)
+                {
+                    try
+                    {
+                        for (int i = 0; i < 4; i++)
+                        {
+                            if (SharedWorldManager.GetPendingInputMode() == InputMode.KeyboardInput)
+                                OWInput.RestorePreviousInputs();
+                            else
+                                break;
+                        }
+                        SharedWorldManager.SyncCurrentInputModeWithPending();
+                        Cursor.lockState = CursorLockMode.Locked;
+                        Cursor.visible = false;
+                    }
+                    catch { }
+                }
+                else if (_inputModePushed || SharedWorldManager.GetPendingInputMode() == InputMode.KeyboardInput)
                 {
                     try
                     {
@@ -419,6 +507,27 @@ namespace OWDirectMP.Mod
                 new Vector2(12f, 0f), new Vector2(626f, 30f),
                 TextAnchor.MiddleLeft, new Color(0.95f, 0.65f, 0.35f), FontStyle.Bold);
 
+            // ── Synchronized Loop Timer HUD (Top-Left below Status Pill) ──────
+            _loopTimerBox = CreateBox(canvasGo.transform, "LoopTimerPill",
+                new Vector2(0f, 1f), new Vector2(0f, 1f), new Vector2(0f, 1f),
+                new Vector2(18f, -56f), new Vector2(165f, 30f),
+                new Color(0.05f, 0.07f, 0.10f, 0.78f));
+            _loopTimerText = CreateText(_loopTimerBox.transform, font, "Loop 00:00", 16,
+                Vector2.zero, new Vector2(148f, 26f),
+                TextAnchor.MiddleCenter, new Color(0.68f, 0.90f, 1f), FontStyle.Bold);
+            _loopTimerBox.SetActive(false);
+
+            // ── Top-Center HUD Banner (Spectator / Spawn Friend Hint) ─────────
+            _hudBannerBox = CreateBox(canvasGo.transform, "HudBanner",
+                new Vector2(0.5f, 1f), new Vector2(0.5f, 1f), new Vector2(0.5f, 1f),
+                new Vector2(0f, -18f), new Vector2(680f, 36f),
+                new Color(0.06f, 0.09f, 0.14f, 0.84f));
+            _hudBannerBg = _hudBannerBox.GetComponent<Image>();
+            _hudBannerText = CreateText(_hudBannerBox.transform, font, string.Empty, 15,
+                Vector2.zero, new Vector2(660f, 32f),
+                TextAnchor.MiddleCenter, Color.white, FontStyle.Bold);
+            _hudBannerBox.SetActive(false);
+
             // ── Mini Toast Feed (Bottom-Left) ──────────────────────────────────
             var toastBox = CreateBox(canvasGo.transform, "ChatToast",
                 new Vector2(0f, 0f), new Vector2(0f, 0f), new Vector2(0f, 0f),
@@ -472,22 +581,18 @@ namespace OWDirectMP.Mod
                 new Vector2(290f, 162f), new Vector2(150f, 34f),
                 new Color(0.18f, 0.52f, 0.32f, 0.95f), SubmitConnectOrDisconnect);
 
-            // Shared-world action row
-            CreateButton(_menuPanel.transform, font, "Push Loop Sync",
-                new Vector2(-290f, 114f), new Vector2(150f, 30f),
-                new Color(0.22f, 0.38f, 0.58f, 0.95f), () => OnSyncLoopClicked?.Invoke());
+            // Shared-world action row: dynamic Spawn Friend button + hint
+            (_spawnFriendButtonImage, _spawnFriendButtonText) = CreateButton(_menuPanel.transform, font, "Spawn Friend",
+                new Vector2(-240f, 114f), new Vector2(210f, 30f),
+                new Color(0.22f, 0.25f, 0.30f, 0.72f), () => OnSpawnFriendClicked?.Invoke());
+            _spawnFriendButton = _spawnFriendButtonImage != null ? _spawnFriendButtonImage.GetComponent<Button>() : null;
+            if (_spawnFriendButton != null)
+                _spawnFriendButton.interactable = false;
 
-            CreateButton(_menuPanel.transform, font, "Warp to Friend",
-                new Vector2(-115f, 114f), new Vector2(170f, 30f),
-                new Color(0.20f, 0.48f, 0.45f, 0.95f), () => OnWarpToFriendClicked?.Invoke());
-
-            CreateButton(_menuPanel.transform, font, "Board Friend's Ship",
-                new Vector2(75f, 114f), new Vector2(180f, 30f),
-                new Color(0.32f, 0.42f, 0.62f, 0.95f), () => OnBoardFriendShipClicked?.Invoke());
-
-            CreateButton(_menuPanel.transform, font, "Restart Shared Loop",
-                new Vector2(270f, 114f), new Vector2(180f, 30f),
-                new Color(0.58f, 0.30f, 0.18f, 0.95f), () => OnSharedLoopRestartClicked?.Invoke());
+            _spawnFriendHintText = CreateText(_menuPanel.transform, font,
+                "Connect and board your ship to respawn a dead teammate inside.", 13,
+                new Vector2(115f, 114f), new Vector2(465f, 28f),
+                TextAnchor.MiddleLeft, new Color(0.75f, 0.80f, 0.86f));
 
             // Players List (Left Column)
             CreateText(_menuPanel.transform, font, "Connected Players", 15,

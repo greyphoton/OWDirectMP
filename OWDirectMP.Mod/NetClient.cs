@@ -26,7 +26,8 @@ namespace OWDirectMP.Mod
         PlayerAction,
         RaftSync,
         ItemSocketSync,
-        PassengerSync
+        PassengerSync,
+        GhostSync
     }
 
     public sealed class NetEvent
@@ -369,6 +370,14 @@ namespace OWDirectMP.Mod
                     {
                         Type = NetEventType.PassengerSync,
                         Payload = PacketSerializer.DeserializePassengerSync(frame.Payload)
+                    });
+                    break;
+
+                case PacketType.GhostSync:
+                    _incoming.Enqueue(new NetEvent
+                    {
+                        Type = NetEventType.GhostSync,
+                        Payload = PacketSerializer.DeserializeGhostSync(frame.Payload)
                     });
                     break;
 

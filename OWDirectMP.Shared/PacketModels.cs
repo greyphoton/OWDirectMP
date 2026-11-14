@@ -83,7 +83,8 @@ namespace OWDirectMP.Shared
     public enum PlayerActionType : byte
     {
         ShareAid = 1,
-        SharedLoopRestart = 2
+        SharedLoopRestart = 2,
+        SpawnFriend = 3
     }
 
     public sealed class PlayerInfo
@@ -228,5 +229,19 @@ namespace OWDirectMP.Shared
         public uint TargetPlayerId { get; set; }
         public PlayerActionType ActionType { get; set; }
         public string Message { get; set; } = string.Empty;
+    }
+
+    public sealed class GhostSyncPacket
+    {
+        public uint OwnerPlayerId { get; set; }
+        public uint TargetPlayerId { get; set; }
+        public string GhostPath { get; set; } = string.Empty;
+        public int RefBodyId { get; set; } = -1;
+        public NetVec3 Position { get; set; }
+        public NetQuat Rotation { get; set; } = NetQuat.Identity;
+        public byte ActionState { get; set; }
+        public float LanternFocus { get; set; }
+        public bool LanternConcealed { get; set; }
+        public bool GrabbingTarget { get; set; }
     }
 }
