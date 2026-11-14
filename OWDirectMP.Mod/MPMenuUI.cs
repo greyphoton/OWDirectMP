@@ -297,15 +297,28 @@ namespace OWDirectMP.Mod
             {
                 try
                 {
-                    if (OWInput.GetInputMode() == InputMode.KeyboardInput)
+                    // OWInput.GetInputMode() lags _pendingInputMode by 1 frame; inspect the stack head directly.
+                    for (int i = 0; i < 4; i++)
                     {
-                        OWInput.RestorePreviousInputs();
+                        if (SharedWorldManager.GetPendingInputMode() == InputMode.KeyboardInput)
+                            OWInput.RestorePreviousInputs();
+                        else
+                            break;
                     }
 
-                    // Guard against mismatched stacks (e.g. if another system changed input mode while menu was open)
-                    if (OWInput.GetInputMode() == InputMode.KeyboardInput)
+                    InputMode pending = SharedWorldManager.GetPendingInputMode();
+                    if (pending == InputMode.KeyboardInput || pending == InputMode.Menu ||
+                        pending == InputMode.Rebinding || pending == InputMode.None)
                     {
                         OWInput.ChangeInputMode(PlayerState.AtFlightConsole() ? InputMode.ShipCockpit : InputMode.Character);
+                    }
+
+                    SharedWorldManager.SyncCurrentInputModeWithPending();
+                    InputMode finalMode = SharedWorldManager.GetPendingInputMode();
+                    if (finalMode == InputMode.Character || finalMode == InputMode.ShipCockpit)
+                    {
+                        Cursor.lockState = CursorLockMode.Locked;
+                        Cursor.visible = false;
                     }
                 }
                 catch { }
@@ -602,8 +615,11 @@ namespace OWDirectMP.Mod
             {
                 try
                 {
-                    if (OWInput.GetInputMode() == InputMode.KeyboardInput)
+                    if (SharedWorldManager.GetPendingInputMode() == InputMode.KeyboardInput)
+                    {
                         OWInput.RestorePreviousInputs();
+                        SharedWorldManager.SyncCurrentInputModeWithPending();
+                    }
                 }
                 catch { }
                 _inputModePushed = false;

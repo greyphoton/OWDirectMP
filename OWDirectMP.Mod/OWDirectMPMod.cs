@@ -393,7 +393,7 @@ namespace OWDirectMP.Mod
             {
                 try
                 {
-                    dwc.ExitDreamWorld(DreamWakeType.CampfireExtinguished);
+                    SharedWorldManager.CompleteDreamExitImmediately(dwc);
                 }
                 catch (Exception ex)
                 {
@@ -571,6 +571,8 @@ namespace OWDirectMP.Mod
             {
                 // Close menu BEFORE exiting cockpit/attach points so input stack pops KeyboardInput first
                 _menuUI?.SetMenuOpen(false);
+                if (PlayerState.InDreamWorld())
+                    SharedWorldManager.CompleteDreamExitImmediately(Locator.GetDreamWorldController());
                 ExitLocalShipAndConsoles();
 
                 // If shared ship exists and friend's ship position is known & elsewhere, move shared ship there first
@@ -1184,6 +1186,7 @@ namespace OWDirectMP.Mod
 
         private void SendLocalStates()
         {
+            SharedWorldManager.LocalPlayerId = _netClient.LocalPlayerId;
             OWRigidbody? playerBody = Locator.GetPlayerBody();
             OWRigidbody? shipBody = Locator.GetShipBody();
             if (playerBody != null)
@@ -1238,6 +1241,11 @@ namespace OWDirectMP.Mod
                     {
                         flags |= PlayerStateFlags.OnRaft;
                         vel = new NetVec3(localRaftOffset.x, localRaftOffset.y, localRaftOffset.z);
+                    }
+                    else if (!localInShip && SharedWorldManager.TryGetLocalPlayerDreamRaft(out _, out Vector3 localDreamRaftOffset))
+                    {
+                        flags |= PlayerStateFlags.OnRaft;
+                        vel = new NetVec3(localDreamRaftOffset.x, localDreamRaftOffset.y, localDreamRaftOffset.z);
                     }
 
                     _netClient.Send(PacketSerializer.SerializePlayerState(new PlayerStatePacket
@@ -1320,6 +1328,32 @@ namespace OWDirectMP.Mod
                 if (SharedWorldManager.IsLocalPlayerActivelyDrivingRaft(raft, raftPath))
                 {
                     var raftBody = raft.GetBody();
+                    if (raftBody != null)
+                    {
+                        var refAstro = AstroSyncHelper.GetBestReference(raftBody.GetPosition());
+                        if (refAstro != null)
+                        {
+                            AstroSyncHelper.ToLocal(raftBody, refAstro, out int refId, out NetVec3 rPos, out NetQuat rRot, out NetVec3 rVel);
+                            _netClient.Send(PacketSerializer.SerializeRaftSync(new RaftSyncPacket
+                            {
+                                RaftPath = raftPath,
+                                RefBodyId = refId,
+                                Position = rPos,
+                                Rotation = rRot,
+                                Velocity = rVel
+                            }));
+                        }
+                    }
+                }
+            }
+
+            foreach (var dRaft in SharedWorldManager.GetActiveDreamRafts())
+            {
+                if (dRaft == null) continue;
+                string raftPath = SharedWorldManager.GetStableDreamRaftId(dRaft);
+                if (SharedWorldManager.IsLocalPlayerActivelyDrivingDreamRaft(dRaft, raftPath))
+                {
+                    OWRigidbody? raftBody = SharedWorldManager.GetDreamRaftBody(dRaft);
                     if (raftBody != null)
                     {
                         var refAstro = AstroSyncHelper.GetBestReference(raftBody.GetPosition());
