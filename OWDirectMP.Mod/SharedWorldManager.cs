@@ -56,7 +56,7 @@ namespace OWDirectMP.Mod
         private static readonly Dictionary<string, RotaryDial> _rotaryDials = new Dictionary<string, RotaryDial>(StringComparer.Ordinal);
         private static readonly Dictionary<string, GhostBrain> _ghostBrains = new Dictionary<string, GhostBrain>(StringComparer.Ordinal);
         private static readonly Dictionary<string, RemoteGhostState> _remoteGhostStates = new Dictionary<string, RemoteGhostState>(StringComparer.Ordinal);
-        private static readonly Dictionary<string, float> _recentRemoteApplyTimes = new Dictionary<string, float>(StringComparer.Ordinal);
+        private static readonly Dictionary<string, (int State, float Time)> _recentRemoteApplyTimes = new Dictionary<string, (int, float)>(StringComparer.Ordinal);
         private static readonly Dictionary<string, (int State, float Time)> _recentLocalSendTimes = new Dictionary<string, (int, float)>(StringComparer.Ordinal);
 
         private sealed class RemoteGhostState
@@ -304,7 +304,11 @@ namespace OWDirectMP.Mod
         private static readonly FieldInfo? GhostBrainControllerField = AccessTools.Field(typeof(GhostBrain), "_controller");
         private static readonly FieldInfo? GhostBrainDataField = AccessTools.Field(typeof(GhostBrain), "_data");
         private static readonly FieldInfo? GhostBrainEffectsField = AccessTools.Field(typeof(GhostBrain), "_effects");
+        private static readonly FieldInfo? GhostBrainSensorsField = AccessTools.Field(typeof(GhostBrain), "_sensors");
+        private static readonly MethodInfo? GhostBrainFixedUpdateThreatMethod = AccessTools.Method(typeof(GhostBrain), "FixedUpdate_ThreatAwareness");
         private static readonly FieldInfo? GhostControllerVelField = AccessTools.Field(typeof(GhostController), "_velocity");
+        private static readonly FieldInfo? GhostControllerAngVelField = AccessTools.Field(typeof(GhostController), "_angularVelocity");
+        private static readonly FieldInfo? GhostControllerNodeRootField = AccessTools.Field(typeof(GhostController), "_nodeRoot");
         private static readonly FieldInfo? GhostControllerLanternField = AccessTools.Field(typeof(GhostController), "_lantern");
         private static readonly FieldInfo? GhostControllerGrabField = AccessTools.Field(typeof(GhostController), "_grabController");
         private static readonly FieldInfo? GhostGrabPlayerAttachedField = AccessTools.Field(typeof(GhostGrabController), "_playerAttached");
@@ -447,7 +451,7 @@ namespace OWDirectMP.Mod
                 if (pauseListener != null)
                 {
                     PauseListenerLockCountField?.SetValue(pauseListener, 0);
-                    pauseListener.enabled = false;
+                    pauseListener.enabled = true;
                 }
 
                 AudioListener.volume = 1f;
@@ -488,7 +492,7 @@ namespace OWDirectMP.Mod
                 if (pauseListener != null)
                 {
                     PauseListenerLockCountField?.SetValue(pauseListener, 0);
-                    pauseListener.enabled = false;
+                    pauseListener.enabled = true;
                 }
 
                 AudioListener.volume = 1f;
@@ -524,7 +528,7 @@ namespace OWDirectMP.Mod
                 if (pauseListener != null)
                 {
                     PauseListenerLockCountField?.SetValue(pauseListener, 0);
-                    pauseListener.enabled = false;
+                    pauseListener.enabled = true;
                 }
 
                 AudioListener.volume = 1f;
@@ -553,6 +557,15 @@ namespace OWDirectMP.Mod
                 }
 
                 GlobalMessenger.FireEvent("PlayerResurrection");
+
+                var pcc = Locator.GetPlayerController();
+                if (pcc != null)
+                    pcc.enabled = true;
+                var alignForce = Locator.GetPlayerTransform()?.GetComponent<AlignPlayerWithForce>();
+                if (alignForce != null)
+                    alignForce.enabled = true;
+                playerBody.FreezeRotation();
+                Locator.GetPromptManager()?.SetPromptsVisible(true);
 
                 var resources = playerBody.GetComponent<PlayerResources>() ?? Locator.GetPlayerTransform()?.GetComponent<PlayerResources>();
                 resources?.DebugRefillResources();
@@ -1735,7 +1748,7 @@ namespace OWDirectMP.Mod
                 return;
 
             RecordWorldState(obj);
-            _recentRemoteApplyTimes[BuildWorldKey(obj.Kind, obj.ObjectPath)] = Time.unscaledTime;
+            _recentRemoteApplyTimes[BuildWorldKey(obj.Kind, obj.ObjectPath)] = (obj.StateValue, Time.unscaledTime);
 
             if (!_cachesBuilt)
                 RebuildWorldCaches();
@@ -1800,19 +1813,23 @@ namespace OWDirectMP.Mod
                             }
                             else if (obj.StateValue == 1)
                             {
+                                var innerDoor = GhostAirlockInnerDoorField?.GetValue(airlock) as RotatingDoor;
                                 var outerDoor = GhostAirlockOuterDoorField?.GetValue(airlock) as RotatingDoor;
-                                if (outerDoor != null && outerDoor.IsOpen())
+                                if (outerDoor != null && (outerDoor.IsOpen() || outerDoor.IsOpening()))
                                     outerDoor.Close();
-                                GhostAirlockOnOpen?.Invoke(airlock, null);
+                                if (innerDoor == null || (!innerDoor.IsOpen() && !innerDoor.IsOpening()))
+                                    GhostAirlockOnOpen?.Invoke(airlock, null);
                                 if (GhostAirlockInterfaceField?.GetValue(airlock) is AirlockInterface iface)
                                     iface.SetStartingPosition(true);
                             }
                             else
                             {
                                 var innerDoor = GhostAirlockInnerDoorField?.GetValue(airlock) as RotatingDoor;
-                                if (innerDoor != null && innerDoor.IsOpen())
+                                var outerDoor = GhostAirlockOuterDoorField?.GetValue(airlock) as RotatingDoor;
+                                if (innerDoor != null && (innerDoor.IsOpen() || innerDoor.IsOpening()))
                                     innerDoor.Close();
-                                GhostAirlockOnClose?.Invoke(airlock, null);
+                                if (outerDoor == null || (!outerDoor.IsOpen() && !outerDoor.IsOpening()))
+                                    GhostAirlockOnClose?.Invoke(airlock, null);
                                 if (GhostAirlockInterfaceField?.GetValue(airlock) is AirlockInterface iface)
                                     iface.SetStartingPosition(false);
                             }
@@ -2059,6 +2076,26 @@ namespace OWDirectMP.Mod
                         if (TryFind(_shipHatches, obj.ObjectPath, out HatchController? hatch) && hatch != null)
                         {
                             bool targetOpen = obj.StateValue == 1;
+                            if (obj.Immediate)
+                            {
+                                HatchOpeningField?.SetValue(hatch, false);
+                                HatchClosingField?.SetValue(hatch, false);
+                                if (HatchOpenTimeField != null && HatchTimeSinceRotField != null)
+                                    HatchTimeSinceRotField.SetValue(hatch, (float)HatchOpenTimeField.GetValue(hatch));
+                                if (HatchTransformField?.GetValue(hatch) is Transform hatchTf)
+                                {
+                                    Quaternion q = targetOpen
+                                        ? (HatchOpenedQuatField != null ? (Quaternion)HatchOpenedQuatField.GetValue(hatch) : hatchTf.localRotation)
+                                        : (HatchClosedQuatField != null ? (Quaternion)HatchClosedQuatField.GetValue(hatch) : hatchTf.localRotation);
+                                    hatchTf.localRotation = q;
+                                }
+                                if (HatchObjectField?.GetValue(hatch) is GameObject hatchObj)
+                                    hatchObj.SetActive(!targetOpen);
+                                hatch.enabled = false;
+                                EnsureHatchInteractReady(hatch, closed: !targetOpen);
+                                break;
+                            }
+
                             bool isCurrentlyOpen = IsHatchOpenOrOpening(hatch);
                             if (targetOpen && !isCurrentlyOpen)
                             {
@@ -3325,6 +3362,8 @@ namespace OWDirectMP.Mod
         {
             private static bool Prefix(DeathType deathType)
             {
+                if (IsLocalSpectating || IsSharedLoopRestarting)
+                    return false;
                 if (_warpInvincibleTimer > 0f && (deathType == DeathType.Impact || deathType == DeathType.Default || deathType == DeathType.Crushed))
                     return false;
                 if (IsPlayerProtectedForRaftPhysics() &&
@@ -3456,7 +3495,7 @@ namespace OWDirectMP.Mod
             string key = BuildWorldKey(kind, path);
             float now = Time.unscaledTime;
 
-            if (_recentRemoteApplyTimes.TryGetValue(key, out float appliedAt) && (now - appliedAt) < 0.35f)
+            if (_recentRemoteApplyTimes.TryGetValue(key, out var applied) && applied.State == state && (now - applied.Time) < 0.35f)
                 return true;
 
             if (_recentLocalSendTimes.TryGetValue(key, out var prev) && prev.State == state && (now - prev.Time) < 0.25f)
@@ -4462,14 +4501,28 @@ namespace OWDirectMP.Mod
             if ((Time.unscaledTime - remote.LastReceiveTime) > 1.5f)
                 return false;
 
-            // Remote player actively targeting/chasing/grabbing -> unconditionally remote-owned
-            if (remote.Packet.TargetPlayerId != 0 && remote.Packet.TargetPlayerId != LocalPlayerId)
-                return true;
-
-            // Idle patrol ownership: if local player just got alerted, local takes over; otherwise defer to lowest DreamWorld player
             GhostData? data = GhostBrainDataField?.GetValue(brain) as GhostData;
             GhostController? ctrl = GhostBrainControllerField?.GetValue(brain) as GhostController;
-            if (IsGhostAlertedToLocal(brain, data, ctrl))
+            bool localAlert = IsGhostAlertedToLocal(brain, data, ctrl);
+
+            // Remote player actively targeting/chasing/grabbing -> remote wins unless local is grabbing or wins deterministic tie-break
+            if (remote.Packet.TargetPlayerId != 0 && remote.Packet.TargetPlayerId != LocalPlayerId)
+            {
+                if (!localAlert)
+                    return true;
+
+                GhostGrabController? grabCtrl = ctrl != null ? (GhostControllerGrabField?.GetValue(ctrl) as GhostGrabController) : null;
+                bool localGrabbing = grabCtrl != null && GhostGrabPlayerAttachedField != null && (bool)GhostGrabPlayerAttachedField.GetValue(grabCtrl);
+                if (remote.Packet.GrabbingTarget && !localGrabbing)
+                    return true;
+                if (localGrabbing && !remote.Packet.GrabbingTarget)
+                    return false;
+
+                return remote.Packet.OwnerPlayerId < LocalPlayerId;
+            }
+
+            // Idle patrol ownership: if local player just got alerted, local takes over; otherwise defer to lowest DreamWorld player
+            if (localAlert)
                 return false;
 
             return !IsLowestLivingDreamWorldPlayer();
@@ -4487,6 +4540,7 @@ namespace OWDirectMP.Mod
                 return;
 
             Vector3 prevWorldPos = brain.transform.position;
+            Quaternion prevWorldRot = brain.transform.rotation;
             if (!state.HasSmoothed || (prevWorldPos - targetWorldPos).sqrMagnitude > 400f)
             {
                 state.SmoothedPos = targetWorldPos;
@@ -4509,11 +4563,28 @@ namespace OWDirectMP.Mod
 
             GhostController? ctrl = GhostBrainControllerField?.GetValue(brain) as GhostController;
             GhostEffects? effects = GhostBrainEffectsField?.GetValue(brain) as GhostEffects;
+            GhostSensors? sensors = GhostBrainSensorsField?.GetValue(brain) as GhostSensors;
             if (ctrl != null && dt > 0.0001f)
             {
                 Vector3 worldVel = (state.SmoothedPos - prevWorldPos) / dt;
-                Vector3 localVel = brain.transform.InverseTransformDirection(worldVel);
-                GhostControllerVelField?.SetValue(ctrl, localVel);
+                Transform? nodeRoot = GhostControllerNodeRootField?.GetValue(ctrl) as Transform ?? brain.transform.parent;
+                Vector3 nodeVel = nodeRoot != null
+                    ? nodeRoot.InverseTransformDirection(worldVel)
+                    : brain.transform.InverseTransformDirection(worldVel);
+                GhostControllerVelField?.SetValue(ctrl, nodeVel);
+
+                Vector3 up = state.SmoothedRot * Vector3.up;
+                Vector3 prevFwd = Vector3.ProjectOnPlane(prevWorldRot * Vector3.forward, up);
+                Vector3 currFwd = Vector3.ProjectOnPlane(state.SmoothedRot * Vector3.forward, up);
+                float yawDeltaDeg = (prevFwd.sqrMagnitude > 0.001f && currFwd.sqrMagnitude > 0.001f)
+                    ? Vector3.SignedAngle(prevFwd, currFwd, up)
+                    : 0f;
+                GhostControllerAngVelField?.SetValue(ctrl, yawDeltaDeg / dt);
+            }
+
+            if (pkt.TargetPlayerId == 0 && sensors != null && PlayerState.InDreamWorld() && !PlayerState.IsDead())
+            {
+                try { sensors.Update_Sensors(); } catch { }
             }
 
             if (ctrl != null && GhostControllerLanternField?.GetValue(ctrl) is DreamLanternController lantern)
@@ -4545,7 +4616,7 @@ namespace OWDirectMP.Mod
                         effects.PlayWakeUpAnimation();
                     else if (act == 10)
                         effects.PlaySleepAnimation();
-                    else
+                    else if (state.LastGrabbing || state.LastAnimActionState == 10 || state.LastAnimActionState == 46 || state.LastAnimActionState == 60)
                         effects.PlayDefaultAnimation();
 
                     state.LastAnimActionState = act;
@@ -4564,8 +4635,28 @@ namespace OWDirectMP.Mod
                 if (__instance == null)
                     return true;
                 string path = GetTransformPath(__instance.transform);
-                if (IsGhostRemotelyOwned(path, __instance, out _))
+                if (IsGhostRemotelyOwned(path, __instance, out RemoteGhostState? remote))
+                {
+                    // While remote owner only patrols idly (TargetPlayerId == 0), keep local sensors/threat active
+                    // so non-owner players can still be detected and claim local chase/grab ownership cleanly.
+                    if (remote != null && remote.Packet.TargetPlayerId == 0 && PlayerState.InDreamWorld() && !PlayerState.IsDead())
+                    {
+                        GhostController? ctrl = GhostBrainControllerField?.GetValue(__instance) as GhostController;
+                        GhostSensors? sensors = GhostBrainSensorsField?.GetValue(__instance) as GhostSensors;
+                        GhostData? data = GhostBrainDataField?.GetValue(__instance) as GhostData;
+                        if (ctrl != null && sensors != null && data != null)
+                        {
+                            try
+                            {
+                                sensors.FixedUpdate_Sensors();
+                                data.FixedUpdate_Data(ctrl, sensors);
+                                GhostBrainFixedUpdateThreatMethod?.Invoke(__instance, null);
+                            }
+                            catch { }
+                        }
+                    }
                     return false;
+                }
                 return true;
             }
         }
@@ -4581,6 +4672,46 @@ namespace OWDirectMP.Mod
                 if (IsGhostRemotelyOwned(path, __instance, out RemoteGhostState? remote) && remote != null)
                 {
                     DriveRemoteGhost(__instance, remote, Time.deltaTime);
+                    return false;
+                }
+                return true;
+            }
+        }
+
+        [HarmonyPatch(typeof(GhostSensors), "OnEnterContactTrigger")]
+        private static class GhostSensorsContactPatch
+        {
+            private static bool Prefix(GhostSensors __instance)
+            {
+                if (__instance == null)
+                    return true;
+                GhostBrain? brain = __instance.GetComponentInParent<GhostBrain>();
+                if (brain == null)
+                    return true;
+                string path = GetTransformPath(brain.transform);
+                if (IsGhostRemotelyOwned(path, brain, out RemoteGhostState? remote) && remote != null &&
+                    remote.Packet.TargetPlayerId != 0 && remote.Packet.TargetPlayerId != LocalPlayerId)
+                {
+                    return false;
+                }
+                return true;
+            }
+        }
+
+        [HarmonyPatch(typeof(GhostSensors), "OnEnterGuardVolume")]
+        private static class GhostSensorsGuardPatch
+        {
+            private static bool Prefix(GhostSensors __instance)
+            {
+                if (__instance == null)
+                    return true;
+                GhostBrain? brain = __instance.GetComponentInParent<GhostBrain>();
+                if (brain == null)
+                    return true;
+                string path = GetTransformPath(brain.transform);
+                if (IsGhostRemotelyOwned(path, brain, out RemoteGhostState? remote) && remote != null &&
+                    remote.Packet.TargetPlayerId != 0 && remote.Packet.TargetPlayerId != LocalPlayerId)
+                {
                     return false;
                 }
                 return true;

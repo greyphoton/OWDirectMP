@@ -26,6 +26,7 @@ namespace OWDirectMP.Mod
             public Color Color;
             public float Range;
             public float SpotAngle;
+            public float InnerSpotAngle;
             public float Intensity;
             public float BounceIntensity;
             public Texture? Cookie;
@@ -43,7 +44,8 @@ namespace OWDirectMP.Mod
         private static readonly FieldInfo? LanternLightField = typeof(DreamLanternController).GetField("_light", PrivateInstance);
 
         private static LightPreset _cachedFlashlightPreset;
-        private static LightPreset _cachedLanternPreset;
+        private static LightPreset _cachedLanternUnfocusedPreset;
+        private static LightPreset _cachedLanternFocusedPreset;
 
         private readonly List<Material> _playerFallbackMaterials = new List<Material>();
         private readonly List<Material> _shipFallbackMaterials = new List<Material>();
@@ -101,6 +103,7 @@ namespace OWDirectMP.Mod
         private float _lastPlayerPacketTime = -100f;
         private PlayerStateFlags _playerFlags;
         private Vector3 _smoothedAnimLocalVel;
+        private Vector3 _mountedAnimWorldVel;
         private RaftController? _mountedRaft;
         private DreamRaftController? _mountedDreamRaft;
         private Vector3 _mountedRaftLocalPos;
@@ -138,8 +141,10 @@ namespace OWDirectMP.Mod
         public bool IsDead => (_playerFlags & PlayerStateFlags.IsDead) != 0;
         public int PlayerRefBodyId => _playerRefBodyId;
         public bool HasPlayerState => _hasPlayerState;
+        public bool IsInDreamWorld => _playerRefBodyId == (int)AstroObject.Name.DreamWorld;
         public bool IsOnRaft => (_playerFlags & PlayerStateFlags.OnRaft) != 0 && !IsInShip && !IsAtFlightConsole && !IsDead && !IsPassengerOnShip;
-        public bool FlashlightOn => (_playerFlags & PlayerStateFlags.FlashlightOn) != 0 && !IsInShip && !IsDead && _playerRoot != null && _playerRoot.activeSelf;
+        public bool FlashlightOn => (_playerFlags & PlayerStateFlags.FlashlightOn) != 0 && !IsInDreamWorld && !IsInShip && !IsDead && _playerRoot != null && _playerRoot.activeSelf;
+        public bool LanternLit => (_playerFlags & PlayerStateFlags.FlashlightOn) != 0 && IsInDreamWorld && !IsInShip && !IsDead && _playerRoot != null && _playerRoot.activeSelf;
         public bool LanternFocused => (_playerFlags & PlayerStateFlags.LanternFocused) != 0 && !IsInShip && !IsDead && _playerRoot != null && _playerRoot.activeSelf;
         public Vector3 FlashlightPosition => _flashlight != null ? _flashlight.transform.position : (_playerRoot != null ? _playerRoot.transform.position : Vector3.zero);
         public Vector3 FlashlightForward => _flashlight != null ? _flashlight.transform.forward : (_playerRoot != null ? _playerRoot.transform.forward : Vector3.forward);
@@ -646,13 +651,38 @@ namespace OWDirectMP.Mod
             if (rot.x == 0f && rot.y == 0f && rot.z == 0f && rot.w == 0f)
                 rot = Quaternion.identity;
 
-            if (!_hasShipState || _shipRefBodyId != pkt.RefBodyId)
+            if (!_hasShipState)
             {
                 _shipRefBodyId = pkt.RefBodyId;
                 _shipCurrPos = pos;
                 _shipCurrRot = rot;
                 _shipSmoothVel = Vector3.zero;
                 _hasShipState = true;
+            }
+            else if (_shipRefBodyId != pkt.RefBodyId)
+            {
+                bool converted = false;
+                if (AstroSyncHelper.TryToWorld(_shipRefBodyId, _shipCurrPos, _shipCurrRot, out Vector3 oldWorldPos, out Quaternion oldWorldRot) &&
+                    AstroSyncHelper.TryToWorld(pkt.RefBodyId, pos, rot, out Vector3 newWorldPos, out _) &&
+                    (oldWorldPos - newWorldPos).sqrMagnitude < 2500f)
+                {
+                    AstroObject? newRef = AstroSyncHelper.ResolveReference(pkt.RefBodyId);
+                    if (newRef != null)
+                    {
+                        _shipCurrPos = newRef.transform.InverseTransformPoint(oldWorldPos);
+                        _shipCurrRot = Quaternion.Inverse(newRef.transform.rotation) * oldWorldRot;
+                        _shipSmoothVel = newRef.transform.InverseTransformDirection(GetShipWorldVelocity());
+                        converted = true;
+                    }
+                }
+
+                _shipRefBodyId = pkt.RefBodyId;
+                if (!converted)
+                {
+                    _shipCurrPos = pos;
+                    _shipCurrRot = rot;
+                    _shipSmoothVel = Vector3.zero;
+                }
             }
 
             _shipTargetPos = pos;
@@ -762,15 +792,24 @@ namespace OWDirectMP.Mod
                 Transform? shipTf = inShip ? Locator.GetShipTransform() : null;
                 if (inShip && shipTf != null)
                 {
+                    Vector3 prevShipLocal = _mountedShipLocalPos;
                     if ((_mountedShipLocalPos - _mountedShipTargetLocalPos).sqrMagnitude > 36f)
                     {
                         _mountedShipLocalPos = _mountedShipTargetLocalPos;
                         _mountedShipLocalRot = _mountedShipTargetLocalRot;
+                        _mountedAnimWorldVel = Vector3.zero;
                     }
                     else if (dt > 0f)
                     {
                         _mountedShipLocalPos = Vector3.Lerp(_mountedShipLocalPos, _mountedShipTargetLocalPos, mountT);
                         _mountedShipLocalRot = Quaternion.Slerp(_mountedShipLocalRot, _mountedShipTargetLocalRot, rotT);
+                        _mountedAnimWorldVel = dt > 0.0001f
+                            ? shipTf.TransformDirection((_mountedShipLocalPos - prevShipLocal) / dt)
+                            : Vector3.zero;
+                    }
+                    else
+                    {
+                        _mountedAnimWorldVel = Vector3.zero;
                     }
                     worldPos = shipTf.TransformPoint(_mountedShipLocalPos);
                     worldRot = shipTf.rotation * _mountedShipLocalRot;
@@ -780,15 +819,24 @@ namespace OWDirectMP.Mod
                 else if (HasActiveMountedRaft())
                 {
                     Transform mountedTf = GetMountedRaftTransform()!;
+                    Vector3 prevRaftLocal = _mountedRaftLocalPos;
                     if ((_mountedRaftLocalPos - _mountedRaftTargetLocalPos).sqrMagnitude > 36f)
                     {
                         _mountedRaftLocalPos = _mountedRaftTargetLocalPos;
                         _mountedRaftLocalRot = _mountedRaftTargetLocalRot;
+                        _mountedAnimWorldVel = Vector3.zero;
                     }
                     else if (dt > 0f)
                     {
                         _mountedRaftLocalPos = Vector3.Lerp(_mountedRaftLocalPos, _mountedRaftTargetLocalPos, mountT);
                         _mountedRaftLocalRot = Quaternion.Slerp(_mountedRaftLocalRot, _mountedRaftTargetLocalRot, rotT);
+                        _mountedAnimWorldVel = dt > 0.0001f
+                            ? mountedTf.TransformDirection((_mountedRaftLocalPos - prevRaftLocal) / dt)
+                            : Vector3.zero;
+                    }
+                    else
+                    {
+                        _mountedAnimWorldVel = Vector3.zero;
                     }
 
                     Vector3 candidateWorldPos = mountedTf.TransformPoint(_mountedRaftLocalPos);
@@ -815,6 +863,7 @@ namespace OWDirectMP.Mod
                 }
                 else
                 {
+                    _mountedAnimWorldVel = Vector3.zero;
                     ClearMountedRaft();
                     float age = Mathf.Clamp(Time.unscaledTime - _lastPlayerPacketTime, 0f, 0.12f) * ts;
                     Vector3 predictedPos = _playerTargetPos + _playerTargetVel * age;
@@ -855,16 +904,21 @@ namespace OWDirectMP.Mod
                     if (_fallbackJetpackFlame != null && _fallbackJetpackFlame.activeSelf != jetpackOn)
                         _fallbackJetpackFlame.SetActive(jetpackOn);
 
-                    bool flashOn = (_playerFlags & PlayerStateFlags.FlashlightOn) != 0;
-                    bool lanternOn = (_playerFlags & PlayerStateFlags.LanternFocused) != 0;
-                    _flashlight.enabled = flashOn || lanternOn;
+                    bool flashOn = FlashlightOn;
+                    bool lanternFocused = LanternFocused;
+                    bool lanternLit = LanternLit;
+                    _flashlight.enabled = flashOn || lanternFocused || lanternLit;
                     if (flashOn)
                     {
                         ApplyLightPreset(_flashlight, GetFlashlightPreset());
                     }
-                    else if (lanternOn)
+                    else if (lanternFocused)
                     {
-                        ApplyLightPreset(_flashlight, GetLanternPreset());
+                        ApplyLightPreset(_flashlight, GetLanternPreset(focused: true));
+                    }
+                    else if (lanternLit)
+                    {
+                        ApplyLightPreset(_flashlight, GetLanternPreset(focused: false));
                     }
                     if (_flashlightBulb != null && _flashlightBulb.activeSelf != flashOn)
                         _flashlightBulb.SetActive(flashOn);
@@ -985,6 +1039,7 @@ namespace OWDirectMP.Mod
                 }
                 else
                 {
+                    _mountedAnimWorldVel = Vector3.zero;
                     ClearMountedRaft();
                 }
             }
@@ -1001,23 +1056,14 @@ namespace OWDirectMP.Mod
             Vector3 bodyLocalVel;
             if (IsInShip || IsAtFlightConsole || IsPassengerOnShip)
             {
-                Transform? shipTf = Locator.GetShipTransform();
-                if (IsAtFlightConsole || IsPassengerOnShip || shipTf == null)
-                {
+                if (IsAtFlightConsole || IsPassengerOnShip)
                     bodyLocalVel = Vector3.zero;
-                }
                 else
-                {
-                    Vector3 worldDeltaVel = shipTf.TransformDirection((_mountedShipTargetLocalPos - _mountedShipLocalPos) / Mathf.Max(dt, 0.001f));
-                    bodyLocalVel = _playerRoot.transform.InverseTransformDirection(worldDeltaVel);
-                }
+                    bodyLocalVel = _playerRoot.transform.InverseTransformDirection(_mountedAnimWorldVel);
             }
             else if (HasActiveMountedRaft())
             {
-                Transform mountedTf = GetMountedRaftTransform()!;
-                Vector3 raftDeltaVel = mountedTf.TransformDirection(
-                    (_mountedRaftTargetLocalPos - _mountedRaftLocalPos) / Mathf.Max(dt, 0.001f));
-                bodyLocalVel = _playerRoot.transform.InverseTransformDirection(raftDeltaVel);
+                bodyLocalVel = _playerRoot.transform.InverseTransformDirection(_mountedAnimWorldVel);
             }
             else if ((_playerFlags & PlayerStateFlags.OnRaft) != 0)
             {
@@ -1180,6 +1226,8 @@ namespace OWDirectMP.Mod
             dst.color = preset.Color;
             dst.range = preset.Range;
             dst.spotAngle = preset.SpotAngle;
+            if (preset.InnerSpotAngle > 0f && preset.InnerSpotAngle <= preset.SpotAngle)
+                dst.innerSpotAngle = preset.InnerSpotAngle;
             dst.intensity = preset.Intensity;
             dst.bounceIntensity = preset.BounceIntensity;
             dst.cookie = preset.Cookie;
@@ -1227,6 +1275,7 @@ namespace OWDirectMP.Mod
                             Color = bestLight.color,
                             Range = bestLight.range > 1f ? bestLight.range : 30f,
                             SpotAngle = bestLight.spotAngle > 5f ? bestLight.spotAngle : 55f,
+                            InnerSpotAngle = bestLight.innerSpotAngle,
                             Intensity = intensity > 0.01f ? intensity : 1.25f,
                             BounceIntensity = bestLight.bounceIntensity,
                             Cookie = bestLight.cookie,
@@ -1252,49 +1301,65 @@ namespace OWDirectMP.Mod
             };
         }
 
-        private static LightPreset GetLanternPreset()
+        private static LightPreset GetLanternPreset(bool focused)
         {
-            if (_cachedLanternPreset.Valid)
-                return _cachedLanternPreset;
+            ref LightPreset cached = ref (focused ? ref _cachedLanternFocusedPreset : ref _cachedLanternUnfocusedPreset);
+            if (cached.Valid)
+                return cached;
 
             try
             {
                 DreamLanternController? ctrl = Locator.GetDreamWorldController()?.GetPlayerLantern()?.GetLanternController();
-                if (ctrl == null)
+                OWLight2? owLight = ctrl != null ? (ctrl.GetLight() ?? (LanternLightField?.GetValue(ctrl) as OWLight2)) : null;
+                Light? l = owLight != null ? owLight.GetLight() : null;
+                float intensity = l != null ? ReadOwLightBaseIntensity(owLight, l) : 0f;
+
+                if (ctrl == null || l == null || intensity <= 0.05f)
                 {
                     foreach (var cand in Resources.FindObjectsOfTypeAll<DreamLanternController>())
                     {
-                        if (cand != null && cand.gameObject.scene.IsValid())
+                        if (cand == null || !cand.gameObject.scene.IsValid())
+                            continue;
+                        OWLight2? candOw = cand.GetLight() ?? (LanternLightField?.GetValue(cand) as OWLight2);
+                        Light? candLight = candOw != null ? candOw.GetLight() : null;
+                        if (candLight == null)
+                            continue;
+                        float candInt = ReadOwLightBaseIntensity(candOw, candLight);
+                        if (candInt > 0.05f)
                         {
                             ctrl = cand;
+                            owLight = candOw;
+                            l = candLight;
+                            intensity = candInt;
                             break;
                         }
                     }
                 }
 
-                if (ctrl != null)
+                if (ctrl != null && l != null && intensity > 0.05f)
                 {
-                    OWLight2? owLight = ctrl.GetLight() ?? (LanternLightField?.GetValue(ctrl) as OWLight2);
-                    Light? l = owLight != null ? owLight.GetLight() : null;
-                    if (l != null)
+                    float minRange = LanternMinRangeField != null ? (float)LanternMinRangeField.GetValue(ctrl) : 10f;
+                    float maxRange = LanternMaxRangeField != null ? (float)LanternMaxRangeField.GetValue(ctrl) : 30f;
+                    float minAngle = LanternMinAngleField != null ? (float)LanternMinAngleField.GetValue(ctrl) : 30f;
+                    float maxAngle = LanternMaxAngleField != null ? (float)LanternMaxAngleField.GetValue(ctrl) : 110f;
+                    cached = new LightPreset
                     {
-                        float maxRange = LanternMaxRangeField != null ? (float)LanternMaxRangeField.GetValue(ctrl) : 30f;
-                        float minAngle = LanternMinAngleField != null ? (float)LanternMinAngleField.GetValue(ctrl) : 30f;
-                        float intensity = ReadOwLightBaseIntensity(owLight, l);
-                        _cachedLanternPreset = new LightPreset
-                        {
-                            Valid = true,
-                            Color = l.color,
-                            Range = maxRange > 1f ? maxRange : (l.range > 1f ? l.range : 30f),
-                            SpotAngle = minAngle > 5f ? minAngle : (l.spotAngle > 5f ? l.spotAngle : 30f),
-                            Intensity = intensity > 0.01f ? intensity : 1.4f,
-                            BounceIntensity = l.bounceIntensity,
-                            Cookie = l.cookie,
-                            Shadows = l.shadows,
-                            ShadowStrength = l.shadowStrength
-                        };
-                        return _cachedLanternPreset;
-                    }
+                        Valid = true,
+                        Color = l.color,
+                        Range = focused
+                            ? (maxRange > 1f ? maxRange : (l.range > 1f ? l.range : 30f))
+                            : (minRange > 0.5f ? minRange : 10f),
+                        SpotAngle = focused
+                            ? (minAngle > 5f ? minAngle : (l.spotAngle > 5f ? l.spotAngle : 30f))
+                            : (maxAngle > 5f ? maxAngle : 110f),
+                        InnerSpotAngle = l.innerSpotAngle,
+                        Intensity = intensity,
+                        BounceIntensity = l.bounceIntensity,
+                        Cookie = l.cookie,
+                        Shadows = l.shadows,
+                        ShadowStrength = l.shadowStrength
+                    };
+                    return cached;
                 }
             }
             catch { }
@@ -1303,8 +1368,8 @@ namespace OWDirectMP.Mod
             {
                 Valid = true,
                 Color = new Color(0.55f, 1.0f, 0.72f, 1f),
-                Range = 30f,
-                SpotAngle = 30f,
+                Range = focused ? 30f : 10f,
+                SpotAngle = focused ? 30f : 110f,
                 Intensity = 1.4f,
                 BounceIntensity = 1f,
                 Shadows = LightShadows.None,
@@ -1357,7 +1422,8 @@ namespace OWDirectMP.Mod
         public static void ClearLightPresets()
         {
             _cachedFlashlightPreset = default;
-            _cachedLanternPreset = default;
+            _cachedLanternUnfocusedPreset = default;
+            _cachedLanternFocusedPreset = default;
         }
 
         private void ClearPlayerVisual()

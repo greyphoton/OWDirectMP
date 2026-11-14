@@ -47,6 +47,8 @@ namespace OWDirectMP.Mod
         private float _spectateOrbitDist = 4.2f;
         private float _serverLoopElapsed;
         private bool _hasServerLoopSync;
+        private bool _pendingSharedLoopRestart;
+        private bool _hasPendingTimeLoopApply;
 
         private readonly List<GhostSyncPacket> _ghostSyncBuffer = new List<GhostSyncPacket>(16);
         private readonly List<NetEvent> _drainedEvents = new List<NetEvent>(64);
@@ -110,6 +112,8 @@ namespace OWDirectMP.Mod
         {
             ExitSpectatorMode();
             SharedWorldManager.IsSharedLoopRestarting = false;
+            _pendingSharedLoopRestart = false;
+            _hasPendingTimeLoopApply = false;
             _cachedJetpack = null;
             _cachedShipThruster = null;
             _wasLocalProbeLaunched = false;
@@ -247,10 +251,21 @@ namespace OWDirectMP.Mod
                 _spectatorCamera.fieldOfView = playerMainCam != null ? playerMainCam.fieldOfView : 75f;
                 _spectatorCamera.cullingMask = playerMainCam != null ? playerMainCam.cullingMask : ~0;
                 _spectatorCamera.depth = 50f;
+                _spectatorCamObj.AddComponent<AudioListener>();
             }
-            else if (_spectatorCamera != null)
+            else
             {
-                _spectatorCamera.enabled = true;
+                if (_spectatorCamera != null)
+                    _spectatorCamera.enabled = true;
+                var specListener = _spectatorCamObj.GetComponent<AudioListener>() ?? _spectatorCamObj.AddComponent<AudioListener>();
+                specListener.enabled = true;
+            }
+
+            if (playerCam != null)
+            {
+                var playerListener = playerCam.GetComponentInChildren<AudioListener>(true);
+                if (playerListener != null)
+                    playerListener.enabled = false;
             }
 
             _spectateThirdPerson = false;
@@ -285,8 +300,14 @@ namespace OWDirectMP.Mod
             }
 
             OWCamera? playerCam = Locator.GetPlayerCamera();
-            if (playerCam != null && playerCam.mainCamera != null)
-                playerCam.mainCamera.enabled = true;
+            if (playerCam != null)
+            {
+                if (playerCam.mainCamera != null)
+                    playerCam.mainCamera.enabled = true;
+                var playerListener = playerCam.GetComponentInChildren<AudioListener>(true);
+                if (playerListener != null)
+                    playerListener.enabled = true;
+            }
 
             _menuUI?.SetHudBanner(null);
         }
@@ -330,13 +351,16 @@ namespace OWDirectMP.Mod
                 return;
 
             OWCamera? playerCam = Locator.GetPlayerCamera();
-            if (playerCam != null && playerCam.mainCamera != null && playerCam.mainCamera.enabled)
-                playerCam.mainCamera.enabled = false;
+            if (playerCam != null)
+            {
+                if (playerCam.mainCamera != null && playerCam.mainCamera.enabled)
+                    playerCam.mainCamera.enabled = false;
+                var playerListener = playerCam.GetComponentInChildren<AudioListener>(true);
+                if (playerListener != null && playerListener.enabled)
+                    playerListener.enabled = false;
+            }
 
             AudioListener.volume = 1f;
-            var pauseListener = Locator.GetPauseCommandListener();
-            if (pauseListener != null && pauseListener.enabled)
-                pauseListener.enabled = false;
 
             bool menuOpen = _menuUI != null && _menuUI.IsMenuOpen;
             if (!menuOpen && !OWTime.IsPaused())
@@ -1063,8 +1087,18 @@ namespace OWDirectMP.Mod
 
             UpdateSpectatorCamera();
 
+            if (_pendingSharedLoopRestart && !LoadManager.IsBusy())
+            {
+                _pendingSharedLoopRestart = false;
+                LoadManager.LoadScene(LoadManager.GetCurrentScene(), LoadManager.FadeType.ToBlack, 0.75f, false);
+                return;
+            }
+
             if (_hasServerLoopSync && !OWTime.IsPaused())
-                _serverLoopElapsed = Mathf.Max(0f, _serverLoopElapsed + Time.deltaTime);
+                _serverLoopElapsed = Mathf.Max(0f, _serverLoopElapsed + Time.unscaledDeltaTime);
+
+            if (_hasPendingTimeLoopApply && _hasServerLoopSync && TimeLoop.IsTimeFlowing())
+                ApplyServerTimeLoop(_serverLoopElapsed, forceRestart: false);
 
             // Handle [B] / [Space] buckle & unbuckle inside the shared ship
             Keyboard? kb = Keyboard.current;
@@ -1618,14 +1652,17 @@ namespace OWDirectMP.Mod
 
                     PlayerStateFlags flags = PlayerStateFlags.None;
                     if (jetpackOn) flags |= PlayerStateFlags.JetpackOn;
-                    if (PlayerState.IsFlashlightOn()) flags |= PlayerStateFlags.FlashlightOn;
                     if (PlayerState.IsDead() || SharedWorldManager.IsLocalSpectating) flags |= PlayerStateFlags.IsDead;
                     if (localInShip) flags |= PlayerStateFlags.InShip;
                     if (PlayerState.AtFlightConsole()) flags |= PlayerStateFlags.AtFlightConsole;
                     if (PlayerState.IsWearingSuit()) flags |= PlayerStateFlags.WearingSuit;
 
+                    bool inDreamWorld = PlayerState.InDreamWorld();
+                    if (!inDreamWorld && PlayerState.IsFlashlightOn())
+                        flags |= PlayerStateFlags.FlashlightOn;
+
                     DreamLanternItem? heldLantern = Locator.GetToolModeSwapper()?.GetItemCarryTool()?.GetHeldItem() as DreamLanternItem;
-                    if (heldLantern == null && PlayerState.InDreamWorld())
+                    if (heldLantern == null && inDreamWorld)
                     {
                         var dreamLantern = Locator.GetDreamWorldController()?.GetPlayerLantern();
                         if (dreamLantern != null && dreamLantern.GetLanternController() != null && dreamLantern.GetLanternController().IsHeldByPlayer())
@@ -1634,8 +1671,15 @@ namespace OWDirectMP.Mod
                     if (heldLantern != null)
                     {
                         var lanternCtrl = heldLantern.GetLanternController();
-                        if (lanternCtrl != null && lanternCtrl.IsLit() && !lanternCtrl.IsConcealed() && lanternCtrl.IsFocused(0.35f))
-                            flags |= PlayerStateFlags.LanternFocused;
+                        if (lanternCtrl != null && lanternCtrl.IsLit() && !lanternCtrl.IsConcealed())
+                        {
+                            // Inside DreamWorld (where helmet flashlight is inactive), FlashlightOn encodes lit unconcealed lantern;
+                            // LanternFocused adds focus state so both unfocused wide glow and focused beam replicate accurately.
+                            if (inDreamWorld)
+                                flags |= PlayerStateFlags.FlashlightOn;
+                            if (lanternCtrl.IsFocused(0.35f))
+                                flags |= PlayerStateFlags.LanternFocused;
+                        }
                     }
 
                     if (localInShip && shipBody != null)
@@ -1814,7 +1858,12 @@ namespace OWDirectMP.Mod
 
                     if (!LoadManager.IsBusy())
                     {
+                        _pendingSharedLoopRestart = false;
                         LoadManager.LoadScene(LoadManager.GetCurrentScene(), LoadManager.FadeType.ToBlack, 0.75f, false);
+                    }
+                    else
+                    {
+                        _pendingSharedLoopRestart = true;
                     }
                     return;
                 }
@@ -1823,13 +1872,17 @@ namespace OWDirectMP.Mod
                 _hasServerLoopSync = true;
 
                 if (!TimeLoop.IsTimeFlowing())
+                {
+                    _hasPendingTimeLoopApply = true;
                     return;
+                }
+                _hasPendingTimeLoopApply = false;
 
                 float duration = TimeLoop.GetLoopDuration();
                 float targetRemaining = Mathf.Clamp(duration - serverElapsed, 6f, duration);
                 float currentRemaining = TimeLoop.GetSecondsRemaining();
 
-                if (Mathf.Abs(currentRemaining - targetRemaining) > 2.5f && targetRemaining > 6f)
+                if (Mathf.Abs(currentRemaining - targetRemaining) > 1.0f && targetRemaining > 6f)
                 {
                     TimeLoop.SetSecondsRemaining(targetRemaining);
                 }
