@@ -575,20 +575,52 @@ namespace OWDirectMP.Mod
                     SharedWorldManager.CompleteDreamExitImmediately(Locator.GetDreamWorldController());
                 ExitLocalShipAndConsoles();
 
-                // If shared ship exists and friend's ship position is known & elsewhere, move shared ship there first
+                SharedWorldManager.EnsureShipUnsuspended(sharedShip);
+
+                // If shared ship exists and friend's ship position is known, sync destination environment/sectors & move ship before buckling
                 if (!PlayerState.AtFlightConsole() &&
                     proxy.TryGetShipWorldLocation(out Vector3 remoteShipPos, out Quaternion remoteShipRot, out int shipRefId) &&
-                    shipRefId > 1 && remoteShipPos.sqrMagnitude > 100f &&
-                    (sharedShip.GetPosition() - remoteShipPos).sqrMagnitude > 25f)
+                    shipRefId > 1 && remoteShipPos.sqrMagnitude > 100f)
                 {
-                    sharedShip.SetPosition(remoteShipPos);
-                    sharedShip.SetRotation(remoteShipRot);
-                    sharedShip.SetVelocity(proxy.GetShipWorldVelocity());
-                    Physics.SyncTransforms();
+                    AstroObject? shipRefAstro = AstroSyncHelper.ResolveReference(shipRefId);
+                    Vector3 shipVel = proxy.GetShipWorldVelocity();
+                    if (shipVel.sqrMagnitude < 0.01f && shipRefAstro != null && shipRefAstro.GetOWRigidbody() != null)
+                        shipVel = shipRefAstro.GetOWRigidbody().GetPointVelocity(remoteShipPos);
+
+                    bool shipMoved = (sharedShip.GetPosition() - remoteShipPos).sqrMagnitude > 25f;
+                    OWRigidbody? curPlayerBody = Locator.GetPlayerBody();
+                    bool playerFar = curPlayerBody == null || (curPlayerBody.GetPosition() - remoteShipPos).sqrMagnitude > 100f;
+
+                    if (shipMoved || playerFar)
+                    {
+                        SharedWorldManager.SetWarpInvincible(2.5f);
+                        SharedWorldManager.PostNotification("SYNCING TO FRIEND'S SHIP...", 2f);
+                        SyncEnvironmentPreWarp(shipRefAstro, remoteShipPos);
+
+                        if (shipMoved)
+                        {
+                            sharedShip.SetPosition(remoteShipPos);
+                            sharedShip.SetRotation(remoteShipRot);
+                            sharedShip.SetVelocity(shipVel);
+                            Physics.SyncTransforms();
+                        }
+
+                        if (curPlayerBody != null)
+                        {
+                            Vector3 cabinTarget = sharedShip.transform.TransformPoint(new Vector3(0f, 0.85f, -1.25f));
+                            curPlayerBody.WarpToPositionRotation(cabinTarget, sharedShip.GetRotation());
+                            curPlayerBody.SetVelocity(shipVel);
+                            Physics.SyncTransforms();
+                            SyncEnvironmentPostWarp(curPlayerBody, shipRefAstro, cabinTarget, sharedShip.GetRotation(), shipVel);
+                            Physics.SyncTransforms();
+                            SharedWorldManager.ReapplyKnownStates();
+                        }
+                    }
                 }
 
                 if (SharedWorldManager.ToggleSharedShipBuckle(warpInsideCabin: true))
                 {
+                    SharedWorldManager.EnsureGameplayInputAndCameraReady(restoreCharacterMovement: false);
                     _isPassenger = true;
                     _hostShipPlayerId = proxy.PlayerId;
 
@@ -705,6 +737,81 @@ namespace OWDirectMP.Mod
                     }
                 }
 
+                if (PlayerState.InConversation())
+                {
+                    var endConvMethod = AccessTools.Method(typeof(CharacterDialogueTree), "EndConversation");
+                    foreach (var dlg in UnityEngine.Object.FindObjectsOfType<CharacterDialogueTree>())
+                    {
+                        if (dlg != null && dlg.enabled)
+                        {
+                            try { endConvMethod?.Invoke(dlg, null); } catch { }
+                        }
+                    }
+                }
+
+                if (PlayerState.UsingNomaiRemoteCamera() || OWInput.IsInputMode(InputMode.NomaiRemoteCam))
+                {
+                    var activeField = AccessTools.Field(typeof(NomaiRemoteCameraPlatform), "_active");
+                    var slaveField = AccessTools.Field(typeof(NomaiRemoteCameraPlatform), "_slavePlatform");
+                    var switchPlayerCamMethod = AccessTools.Method(typeof(NomaiRemoteCameraPlatform), "SwitchToPlayerCamera");
+                    foreach (var camPlat in UnityEngine.Object.FindObjectsOfType<NomaiRemoteCameraPlatform>())
+                    {
+                        if (camPlat == null)
+                            continue;
+                        bool isActive = activeField != null && (bool)activeField.GetValue(camPlat);
+                        if (isActive && slaveField?.GetValue(camPlat) != null)
+                        {
+                            try { switchPlayerCamMethod?.Invoke(camPlat, null); } catch { }
+                        }
+                    }
+                }
+
+                var cancelProjMethod = AccessTools.Method(typeof(SlideProjector), "CancelInteraction");
+                var timeFrozenField = AccessTools.Field(typeof(SlideProjector), "_timeFrozen");
+                foreach (var proj in UnityEngine.Object.FindObjectsOfType<SlideProjector>())
+                {
+                    if (proj != null && timeFrozenField != null && (bool)timeFrozenField.GetValue(proj))
+                    {
+                        try { cancelProjMethod?.Invoke(proj, null); } catch { }
+                    }
+                }
+
+                var zoomStateField = AccessTools.Field(typeof(LanternZoomPoint), "_state");
+                var cancelZoomMethod = AccessTools.Method(typeof(LanternZoomPoint), "CancelZoom");
+                foreach (var zoomPt in UnityEngine.Object.FindObjectsOfType<LanternZoomPoint>())
+                {
+                    if (zoomPt != null && zoomStateField != null && Convert.ToInt32(zoomStateField.GetValue(zoomPt)) != 0)
+                    {
+                        try { cancelZoomMethod?.Invoke(zoomPt, null); } catch { }
+                    }
+                }
+
+                var peepingField = AccessTools.Field(typeof(Peephole), "_peeping");
+                var unpeepMethod = AccessTools.Method(typeof(Peephole), "Unpeep");
+                foreach (var peep in UnityEngine.Object.FindObjectsOfType<Peephole>())
+                {
+                    if (peep != null && peepingField != null && (bool)peepingField.GetValue(peep))
+                    {
+                        try { unpeepMethod?.Invoke(peep, null); } catch { }
+                    }
+                }
+
+                var ghostAttachedField = AccessTools.Field(typeof(GhostGrabController), "_playerAttached");
+                var ghostReleaseMethod = AccessTools.Method(typeof(GhostGrabController), "ReleasePlayer");
+                foreach (var grab in UnityEngine.Object.FindObjectsOfType<GhostGrabController>())
+                {
+                    if (grab != null && ghostAttachedField != null && (bool)ghostAttachedField.GetValue(grab))
+                    {
+                        try { ghostReleaseMethod?.Invoke(grab, null); } catch { }
+                    }
+                }
+
+                var signalscope = UnityEngine.Object.FindObjectOfType<Signalscope>();
+                if (signalscope != null && signalscope.InZoomMode())
+                {
+                    try { AccessTools.Method(typeof(Signalscope), "ExitSignalscopeZoom")?.Invoke(signalscope, null); } catch { }
+                }
+
                 var cockpit = Locator.GetShipTransform()?.GetComponentInChildren<ShipCockpitController>();
                 if (cockpit != null)
                 {
@@ -737,6 +844,7 @@ namespace OWDirectMP.Mod
                 if (playerTf != null && playerTf.parent != null)
                     playerTf.SetParent(null);
                 Locator.GetPlayerBody()?.MakeNonKinematic();
+                Locator.GetPlayerController()?.SetColliderActivation(true);
 
                 AccessTools.Field(typeof(PlayerState), "_insideShip")?.SetValue(null, false);
                 AccessTools.Field(typeof(PlayerState), "_atFlightConsole")?.SetValue(null, false);
