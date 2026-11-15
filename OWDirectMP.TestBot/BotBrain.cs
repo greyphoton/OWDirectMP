@@ -33,6 +33,7 @@ namespace OWDirectMP.TestBot
         public bool? SendAid { get; set; }
         public uint? AidTargetPlayerId { get; set; }
         public bool? SpawnFriend { get; set; }
+        public bool? HatchOpen { get; set; }
         public bool? AutoReflexes { get; set; }
         public string? Thought { get; set; }
     }
@@ -88,7 +89,9 @@ namespace OWDirectMP.TestBot
 
         private DateTime _pendingAutoSpawnDeadlineUtc = DateTime.MaxValue;
         private uint _pendingAutoSpawnTargetId;
+        private readonly Dictionary<uint, DateTime> _lastAutoSpawnTargetUtc = new Dictionary<uint, DateTime>();
         private DateTime _lastAutoAidUtc = DateTime.MinValue;
+        private string? _lastShipHatchPath;
 
         public BotBrain(BotWorldState world, NetworkStream stream, bool autoReflexes = true)
         {
@@ -177,6 +180,20 @@ namespace OWDirectMP.TestBot
                     break;
                 }
 
+                case PacketType.WorldStateSnapshot:
+                {
+                    var snap = PacketSerializer.DeserializeWorldStateSnapshot(payload);
+                    if (snap.ObjectStates != null)
+                    {
+                        foreach (var obj in snap.ObjectStates)
+                        {
+                            if (obj.Kind == WorldObjectKind.ShipHatch && !string.IsNullOrEmpty(obj.ObjectPath))
+                                _lastShipHatchPath = obj.ObjectPath;
+                        }
+                    }
+                    break;
+                }
+
                 case PacketType.TimeLoopSync:
                 {
                     var tls = PacketSerializer.DeserializeTimeLoopSync(payload);
@@ -221,6 +238,8 @@ namespace OWDirectMP.TestBot
                 case PacketType.WorldObjectState:
                 {
                     var wo = PacketSerializer.DeserializeWorldObjectState(payload);
+                    if (wo.Kind == WorldObjectKind.ShipHatch && !string.IsNullOrEmpty(wo.ObjectPath))
+                        _lastShipHatchPath = wo.ObjectPath;
                     if (!wo.Immediate)
                     {
                         _world.AddEvent("WorldObjectState", 0, "World",
@@ -344,24 +363,31 @@ namespace OWDirectMP.TestBot
                         SendPassengerSync(true, _hostShipPlayerId);
                         Console.WriteLine($"[TestBot] Target #{_targetPlayerId} entered ship -> attached to ship floor!");
                     }
-                    else if (!inShip && _isAttachedToShip && !_manualShipAttach)
+                    else if (!inShip && _isAttachedToShip && (!_manualShipAttach || _mode == BotMode.Follow))
                     {
+                        _manualShipAttach = false;
                         _isAttachedToShip = false;
                         _hostShipPlayerId = 0;
                         SendPassengerSync(false, 0);
                         Console.WriteLine($"[TestBot] Target #{_targetPlayerId} exited ship -> unbuckled!");
                     }
 
-                    // If bot is inside ship and any friend died, schedule automatic SpawnFriend reflex
+                    // If bot is inside ship and any friend died, schedule automatic SpawnFriend reflex (15s cooldown per player)
                     if (_isAttachedToShip && !wasDead && isDead)
                     {
-                        _pendingAutoSpawnTargetId = snap.PlayerId;
-                        _pendingAutoSpawnDeadlineUtc = DateTime.UtcNow.AddSeconds(1.8);
+                        if (!_lastAutoSpawnTargetUtc.TryGetValue(snap.PlayerId, out var lastUtc) ||
+                            (DateTime.UtcNow - lastUtc).TotalSeconds >= 15.0)
+                        {
+                            _pendingAutoSpawnTargetId = snap.PlayerId;
+                            _pendingAutoSpawnDeadlineUtc = DateTime.UtcNow.AddSeconds(1.8);
+                        }
                     }
                     else if (_isAttachedToShip && _pendingAutoSpawnDeadlineUtc == DateTime.MaxValue)
                     {
                         var deadFriend = _world.FindAnyDeadPlayer();
-                        if (deadFriend != null)
+                        if (deadFriend != null &&
+                            (!_lastAutoSpawnTargetUtc.TryGetValue(deadFriend.PlayerId, out var lastUtc) ||
+                             (DateTime.UtcNow - lastUtc).TotalSeconds >= 15.0))
                         {
                             _pendingAutoSpawnTargetId = deadFriend.PlayerId;
                             _pendingAutoSpawnDeadlineUtc = DateTime.UtcNow.AddSeconds(1.8);
@@ -406,6 +432,7 @@ namespace OWDirectMP.TestBot
                     var dead = _world.FindAnyDeadPlayer();
                     if (dead != null)
                     {
+                        _lastAutoSpawnTargetUtc[dead.PlayerId] = DateTime.UtcNow;
                         SendSpawnFriendInternal(dead.PlayerId);
                         SendChat($"Respawning {dead.Name} inside our ship!");
                     }
@@ -632,7 +659,16 @@ namespace OWDirectMP.TestBot
                 {
                     _mode = parsedMode;
                     if (_mode == BotMode.Follow)
+                    {
                         _manualShipAttach = false;
+                        var targetSnap = _world.GetPlayer(_targetPlayerId);
+                        if (_isAttachedToShip && (targetSnap == null || !targetSnap.InShip))
+                        {
+                            _isAttachedToShip = false;
+                            _hostShipPlayerId = 0;
+                            SendPassengerSync(false, 0);
+                        }
+                    }
                     applied.Add($"mode={_mode}");
                 }
 
@@ -733,8 +769,29 @@ namespace OWDirectMP.TestBot
                 uint spawnTarget = dead?.PlayerId ?? _targetPlayerId;
                 if (spawnTarget != 0)
                 {
+                    _lastAutoSpawnTargetUtc[spawnTarget] = DateTime.UtcNow;
                     SendSpawnFriendInternal(spawnTarget);
                     applied.Add($"spawnFriend->{spawnTarget}");
+                }
+            }
+
+            if (req.HatchOpen.HasValue)
+            {
+                if (!string.IsNullOrEmpty(_lastShipHatchPath))
+                {
+                    SendRaw(PacketSerializer.SerializeWorldObjectState(new WorldObjectStatePacket
+                    {
+                        Kind = WorldObjectKind.ShipHatch,
+                        ObjectPath = _lastShipHatchPath,
+                        TargetPath = string.Empty,
+                        StateValue = req.HatchOpen.Value ? 1 : 0,
+                        Immediate = false
+                    }));
+                    applied.Add($"hatchOpen={req.HatchOpen.Value}");
+                }
+                else
+                {
+                    applied.Add("hatchOpen=ignored(noHatchPathYet)");
                 }
             }
 

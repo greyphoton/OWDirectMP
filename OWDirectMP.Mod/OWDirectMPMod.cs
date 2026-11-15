@@ -571,8 +571,7 @@ namespace OWDirectMP.Mod
             Quaternion shipRot = Quaternion.identity;
             int shipRefId = 0;
             bool hasHostShip = hostProxy != null &&
-                (hostProxy.TryGetShipWorldLocation(out shipPos, out shipRot, out shipRefId) ||
-                 hostProxy.TryGetPlayerWorldLocation(out shipPos, out shipRot, out shipRefId)) &&
+                hostProxy.TryGetShipWorldLocation(out shipPos, out shipRot, out shipRefId) &&
                 shipRefId > 1 && shipPos.sqrMagnitude > 100f;
 
             _menuUI?.SetMenuOpen(false);
@@ -1629,6 +1628,9 @@ namespace OWDirectMP.Mod
 
         private void SendLocalStates()
         {
+            if (!_inPlayableScene || LoadManager.IsBusy())
+                return;
+
             SharedWorldManager.LocalPlayerId = _netClient.LocalPlayerId;
             OWRigidbody? playerBody = Locator.GetPlayerBody();
             OWRigidbody? shipBody = Locator.GetShipBody();
