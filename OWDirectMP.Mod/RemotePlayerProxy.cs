@@ -541,13 +541,14 @@ namespace OWDirectMP.Mod
                 localRaft.GetBody() != null &&
                 !localRaft.GetBody().IsSuspended())
             {
-                if ((localRaft.transform.position - worldPos).sqrMagnitude < 64f) // within 8m
+                float maxDistSq = _mountedRaft == localRaft ? 400f : 196f;
+                if ((localRaft.transform.position - worldPos).sqrMagnitude < maxDistSq)
                     matchedRaft = localRaft;
             }
 
             if (matchedRaft == null)
             {
-                float bestDistSq = 64f; // within 8m
+                float bestDistSq = 196f; // within 14m
                 foreach (var raft in SharedWorldManager.GetActiveRafts())
                 {
                     if (raft == null || !raft.gameObject.activeInHierarchy || raft.IsDockingOrDocked())
@@ -557,8 +558,9 @@ namespace OWDirectMP.Mod
                     if (rBody == null || rBody.IsSuspended())
                         continue;
 
+                    float limitSq = _mountedRaft == raft ? 400f : bestDistSq;
                     float dSq = (raft.transform.position - worldPos).sqrMagnitude;
-                    if (dSq < bestDistSq)
+                    if (dSq < limitSq)
                     {
                         bestDistSq = dSq;
                         matchedRaft = raft;
@@ -574,13 +576,14 @@ namespace OWDirectMP.Mod
                     localDreamRaft.gameObject.activeInHierarchy)
                 {
                     OWRigidbody? drBody = SharedWorldManager.GetDreamRaftBody(localDreamRaft);
-                    if (drBody != null && !drBody.IsSuspended() && (localDreamRaft.transform.position - worldPos).sqrMagnitude < 64f)
+                    float maxDistSq = _mountedDreamRaft == localDreamRaft ? 400f : 196f;
+                    if (drBody != null && !drBody.IsSuspended() && (localDreamRaft.transform.position - worldPos).sqrMagnitude < maxDistSq)
                         matchedDreamRaft = localDreamRaft;
                 }
 
                 if (matchedDreamRaft == null)
                 {
-                    float bestDreamDistSq = 64f; // within 8m
+                    float bestDreamDistSq = 196f; // within 14m
                     foreach (var dRaft in SharedWorldManager.GetActiveDreamRafts())
                     {
                         if (dRaft == null || !dRaft.gameObject.activeInHierarchy)
@@ -590,8 +593,9 @@ namespace OWDirectMP.Mod
                         if (drBody == null || drBody.IsSuspended())
                             continue;
 
+                        float limitSq = _mountedDreamRaft == dRaft ? 400f : bestDreamDistSq;
                         float dSq = (dRaft.transform.position - worldPos).sqrMagnitude;
-                        if (dSq < bestDreamDistSq)
+                        if (dSq < limitSq)
                         {
                             bestDreamDistSq = dSq;
                             matchedDreamRaft = dRaft;
@@ -843,7 +847,7 @@ namespace OWDirectMP.Mod
 
                     Vector3 candidateWorldPos = mountedTf.TransformPoint(_mountedRaftLocalPos);
                     if (AstroSyncHelper.TryToWorld(_playerRefBodyId, _playerTargetPos, _playerTargetRot, out Vector3 trueWorldPos, out _) &&
-                        (candidateWorldPos - trueWorldPos).sqrMagnitude > 36f)
+                        (candidateWorldPos - trueWorldPos).sqrMagnitude > 400f)
                     {
                         ClearMountedRaft();
                         if (dt > 0f)
@@ -1043,7 +1047,7 @@ namespace OWDirectMP.Mod
                     Transform mountedTf = GetMountedRaftTransform()!;
                     Vector3 candidateWorldPos = mountedTf.TransformPoint(_mountedRaftLocalPos);
                     if (!AstroSyncHelper.TryToWorld(_playerRefBodyId, _playerTargetPos, _playerTargetRot, out Vector3 trueWorldPos, out _) ||
-                        (candidateWorldPos - trueWorldPos).sqrMagnitude <= 36f)
+                        (candidateWorldPos - trueWorldPos).sqrMagnitude <= 400f)
                     {
                         _playerRoot.transform.SetPositionAndRotation(
                             candidateWorldPos,

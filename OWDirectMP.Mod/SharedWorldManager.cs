@@ -2110,6 +2110,15 @@ namespace OWDirectMP.Mod
                                 // Even if hatch looked closed locally, guarantee Player 2's exterior "Open Hatch" interact prompt is ready!
                                 EnsureHatchInteractReady(hatch, closed: true);
                             }
+
+                            if (!targetOpen && hatch.transform.parent != null)
+                            {
+                                foreach (var childTb in hatch.transform.parent.GetComponentsInChildren<ShipTractorBeamSwitch>(true))
+                                {
+                                    if (childTb != null)
+                                        childTb.DeactivateTractorBeam();
+                                }
+                            }
                         }
                         break;
 
@@ -3528,6 +3537,8 @@ namespace OWDirectMP.Mod
             }
         }
 
+        private static readonly Dictionary<string, (int State, float SentAt)> _lastNotifyObjectSent = new Dictionary<string, (int, float)>(StringComparer.Ordinal);
+
         private static void NotifyObject(Component comp, WorldObjectKind kind, int state)
         {
             if (!SuppressNetworkSend && comp != null && comp.gameObject.scene.IsValid())
@@ -3535,6 +3546,20 @@ namespace OWDirectMP.Mod
                 string path = GetTransformPath(comp.transform);
                 if (ShouldSuppressEchoSend(kind, path, state))
                     return;
+
+                // Deduplicate rapid identical state emissions (e.g. GhostAirlock.OnRotate firing every frame)
+                if (kind != WorldObjectKind.SlideProjector && kind != WorldObjectKind.EclipseCode)
+                {
+                    string key = ((int)kind).ToString() + ":" + path;
+                    float now = Time.unscaledTime;
+                    if (_lastNotifyObjectSent.TryGetValue(key, out var prev) &&
+                        prev.State == state &&
+                        now - prev.SentAt < 0.35f)
+                    {
+                        return;
+                    }
+                    _lastNotifyObjectSent[key] = (state, now);
+                }
 
                 EmitWorldChange(new WorldObjectStatePacket
                 {

@@ -34,6 +34,9 @@ namespace OWDirectMP.TestBot
         public uint? AidTargetPlayerId { get; set; }
         public bool? SpawnFriend { get; set; }
         public bool? HatchOpen { get; set; }
+        public NetVec3Dto? LookAt { get; set; }
+        public NetVec3Dto? AimDir { get; set; }
+        public bool? ClearAim { get; set; }
         public bool? AutoReflexes { get; set; }
         public string? Thought { get; set; }
     }
@@ -92,6 +95,15 @@ namespace OWDirectMP.TestBot
         private readonly Dictionary<uint, DateTime> _lastAutoSpawnTargetUtc = new Dictionary<uint, DateTime>();
         private DateTime _lastAutoAidUtc = DateTime.MinValue;
         private string? _lastShipHatchPath;
+        private string? _lastTractorBeamPath;
+
+        private NetVec3 _prevTargetPos;
+        private int _prevTargetRefBodyId = -1;
+        private DateTime _prevTargetSampleUtc = DateTime.MinValue;
+        private NetVec3 _targetDerivedVel;
+
+        private NetVec3? _lookAtPos;
+        private NetVec3? _aimDir;
 
         public BotBrain(BotWorldState world, NetworkStream stream, bool autoReflexes = true)
         {
@@ -240,6 +252,8 @@ namespace OWDirectMP.TestBot
                     var wo = PacketSerializer.DeserializeWorldObjectState(payload);
                     if (wo.Kind == WorldObjectKind.ShipHatch && !string.IsNullOrEmpty(wo.ObjectPath))
                         _lastShipHatchPath = wo.ObjectPath;
+                    else if (wo.Kind == WorldObjectKind.ShipTractorBeam && !string.IsNullOrEmpty(wo.ObjectPath))
+                        _lastTractorBeamPath = wo.ObjectPath;
                     if (!wo.Immediate)
                     {
                         _world.AddEvent("WorldObjectState", 0, "World",
@@ -336,6 +350,31 @@ namespace OWDirectMP.TestBot
                 bool targetOnRaft = snap.OnRaft;
                 _playerOnRaft = targetOnRaft;
                 _targetInDreamWorld = inDream;
+
+                DateTime nowUtc = DateTime.UtcNow;
+                if (_prevTargetRefBodyId == ps.RefBodyId && _prevTargetSampleUtc != DateTime.MinValue)
+                {
+                    double sampleDt = (nowUtc - _prevTargetSampleUtc).TotalSeconds;
+                    if (sampleDt > 0.008 && sampleDt < 0.5)
+                    {
+                        float invDt = (float)(1.0 / sampleDt);
+                        _targetDerivedVel = new NetVec3(
+                            (ps.Position.X - _prevTargetPos.X) * invDt,
+                            (ps.Position.Y - _prevTargetPos.Y) * invDt,
+                            (ps.Position.Z - _prevTargetPos.Z) * invDt);
+                    }
+                    else if (sampleDt >= 0.5)
+                    {
+                        _targetDerivedVel = default;
+                    }
+                }
+                else
+                {
+                    _targetDerivedVel = default;
+                }
+                _prevTargetPos = ps.Position;
+                _prevTargetRefBodyId = ps.RefBodyId;
+                _prevTargetSampleUtc = nowUtc;
 
                 if (_mode != BotMode.Stay && _mode != BotMode.GoTo || !_hasTargetState || _botRefBodyId == 0)
                 {
@@ -440,6 +479,14 @@ namespace OWDirectMP.TestBot
 
                 GetSurfaceBasis(_targetRot, out var right, out var up, out var forward);
 
+                if (_mode == BotMode.Follow || _isAttachedToShip || _playerOnRaft)
+                {
+                    _followPos = new NetVec3(
+                        _followPos.X + _targetDerivedVel.X * dt,
+                        _followPos.Y + _targetDerivedVel.Y * dt,
+                        _followPos.Z + _targetDerivedVel.Z * dt);
+                }
+
                 NetVec3 desiredPos = _followPos;
                 int desiredRefBody = _botRefBodyId;
 
@@ -490,10 +537,10 @@ namespace OWDirectMP.TestBot
                 float dz = desiredPos.Z - _botPos.Z;
                 float distSq = dx * dx + dy * dy + dz * dz;
 
-                if (_isAttachedToShip || distSq > 2500f)
+                if (_isAttachedToShip || (_playerOnRaft && _mode != BotMode.Stay) || distSq > 2500f)
                 {
                     _botPos = desiredPos;
-                    _botVel = new NetVec3(0f, 0f, 0f);
+                    _botVel = _playerOnRaft ? _targetDerivedVel : new NetVec3(0f, 0f, 0f);
                 }
                 else
                 {
@@ -593,6 +640,18 @@ namespace OWDirectMP.TestBot
                     ? OffsetPos(_botPos, right, 0f, up, _jumpHeight, forward, 0f)
                     : _botPos;
                 sentRot = _targetRot;
+                if (_lookAtPos.HasValue)
+                {
+                    var lookDir = new NetVec3(
+                        _lookAtPos.Value.X - sentPos.X,
+                        _lookAtPos.Value.Y - sentPos.Y,
+                        _lookAtPos.Value.Z - sentPos.Z);
+                    sentRot = LookRotation(lookDir, up, _targetRot);
+                }
+                else if (_aimDir.HasValue)
+                {
+                    sentRot = LookRotation(_aimDir.Value, up, _targetRot);
+                }
                 sentRefBodyId = _botRefBodyId;
 
                 sendProbe = _probeLaunched;
@@ -775,6 +834,35 @@ namespace OWDirectMP.TestBot
                 }
             }
 
+            if (req.ClearAim == true)
+            {
+                lock (_stateLock)
+                {
+                    _lookAtPos = null;
+                    _aimDir = null;
+                }
+                applied.Add("clearAim");
+            }
+
+            if (req.LookAt != null)
+            {
+                lock (_stateLock)
+                {
+                    _lookAtPos = new NetVec3(req.LookAt.X, req.LookAt.Y, req.LookAt.Z);
+                    _aimDir = null;
+                }
+                applied.Add($"lookAt=({req.LookAt.X:F1},{req.LookAt.Y:F1},{req.LookAt.Z:F1})");
+            }
+            else if (req.AimDir != null)
+            {
+                lock (_stateLock)
+                {
+                    _aimDir = new NetVec3(req.AimDir.X, req.AimDir.Y, req.AimDir.Z);
+                    _lookAtPos = null;
+                }
+                applied.Add($"aimDir=({req.AimDir.X:F2},{req.AimDir.Y:F2},{req.AimDir.Z:F2})");
+            }
+
             if (req.HatchOpen.HasValue)
             {
                 if (!string.IsNullOrEmpty(_lastShipHatchPath))
@@ -787,6 +875,17 @@ namespace OWDirectMP.TestBot
                         StateValue = req.HatchOpen.Value ? 1 : 0,
                         Immediate = false
                     }));
+                    if (!req.HatchOpen.Value && !string.IsNullOrEmpty(_lastTractorBeamPath))
+                    {
+                        SendRaw(PacketSerializer.SerializeWorldObjectState(new WorldObjectStatePacket
+                        {
+                            Kind = WorldObjectKind.ShipTractorBeam,
+                            ObjectPath = _lastTractorBeamPath,
+                            TargetPath = string.Empty,
+                            StateValue = 0,
+                            Immediate = false
+                        }));
+                    }
                     applied.Add($"hatchOpen={req.HatchOpen.Value}");
                 }
                 else
@@ -1029,6 +1128,68 @@ namespace OWDirectMP.TestBot
             right = RotateVector(q, 1f, 0f, 0f);
             up = RotateVector(q, 0f, 1f, 0f);
             forward = RotateVector(q, 0f, 0f, 1f);
+        }
+
+        private static NetQuat LookRotation(NetVec3 forwardIn, NetVec3 upHint, NetQuat fallback)
+        {
+            float fLen = (float)Math.Sqrt(forwardIn.X * forwardIn.X + forwardIn.Y * forwardIn.Y + forwardIn.Z * forwardIn.Z);
+            if (fLen < 0.0001f)
+                return fallback;
+            float fx = forwardIn.X / fLen, fy = forwardIn.Y / fLen, fz = forwardIn.Z / fLen;
+
+            // right = normalize(cross(upHint, forward))
+            float rx = upHint.Y * fz - upHint.Z * fy;
+            float ry = upHint.Z * fx - upHint.X * fz;
+            float rz = upHint.X * fy - upHint.Y * fx;
+            float rLen = (float)Math.Sqrt(rx * rx + ry * ry + rz * rz);
+            if (rLen < 0.0001f)
+                return fallback;
+            rx /= rLen; ry /= rLen; rz /= rLen;
+
+            // up = cross(forward, right)
+            float ux = fy * rz - fz * ry;
+            float uy = fz * rx - fx * rz;
+            float uz = fx * ry - fy * rx;
+
+            float m00 = rx, m01 = ux, m02 = fx;
+            float m10 = ry, m11 = uy, m12 = fy;
+            float m20 = rz, m21 = uz, m22 = fz;
+
+            float trace = m00 + m11 + m22;
+            float qw, qx, qy, qz;
+            if (trace > 0f)
+            {
+                float s = (float)Math.Sqrt(trace + 1f) * 2f;
+                qw = 0.25f * s;
+                qx = (m21 - m12) / s;
+                qy = (m02 - m20) / s;
+                qz = (m10 - m01) / s;
+            }
+            else if (m00 > m11 && m00 > m22)
+            {
+                float s = (float)Math.Sqrt(1f + m00 - m11 - m22) * 2f;
+                qw = (m21 - m12) / s;
+                qx = 0.25f * s;
+                qy = (m01 + m10) / s;
+                qz = (m02 + m20) / s;
+            }
+            else if (m11 > m22)
+            {
+                float s = (float)Math.Sqrt(1f + m11 - m00 - m22) * 2f;
+                qw = (m02 - m20) / s;
+                qx = (m01 + m10) / s;
+                qy = 0.25f * s;
+                qz = (m12 + m21) / s;
+            }
+            else
+            {
+                float s = (float)Math.Sqrt(1f + m22 - m00 - m11) * 2f;
+                qw = (m10 - m01) / s;
+                qx = (m02 + m20) / s;
+                qy = (m12 + m21) / s;
+                qz = 0.25f * s;
+            }
+            return new NetQuat(qx, qy, qz, qw);
         }
 
         private static NetVec3 RotateVector(NetQuat q, float vx, float vy, float vz)

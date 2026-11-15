@@ -1651,7 +1651,7 @@ namespace OWDirectMP.Mod
                     if (!localInShip && shipBody != null)
                     {
                         Vector3 shipOffset = shipBody.transform.InverseTransformPoint(playerBody.GetPosition());
-                        if (Mathf.Abs(shipOffset.x) < 2.2f && Mathf.Abs(shipOffset.y) < 2.2f && shipOffset.z > -3.2f && shipOffset.z < 2.6f)
+                        if (Mathf.Abs(shipOffset.x) < 2.8f && Mathf.Abs(shipOffset.y) < 2.8f && shipOffset.z > -3.8f && shipOffset.z < 3.6f)
                             localInShip = true;
                     }
 
