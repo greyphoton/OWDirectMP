@@ -89,6 +89,8 @@ namespace OWDirectMP.TestBot
         private double _phase;
         private float _jumpVelY;
         private float _jumpHeight;
+        private float _jetpackFuel = 1.0f;
+        private DateTime _jetpackCooldownUntilUtc = DateTime.MinValue;
 
         private DateTime _pendingAutoSpawnDeadlineUtc = DateTime.MaxValue;
         private uint _pendingAutoSpawnTargetId;
@@ -529,7 +531,12 @@ namespace OWDirectMP.TestBot
                 if (desiredRefBody != _botRefBodyId)
                 {
                     _botRefBodyId = desiredRefBody;
-                    _botPos = desiredPos;
+                    float jumpDx = desiredPos.X - _botPos.X;
+                    float jumpDy = desiredPos.Y - _botPos.Y;
+                    float jumpDz = desiredPos.Z - _botPos.Z;
+                    // Only snap on massive cross-planet reference frame switches (> 500m)
+                    if (jumpDx * jumpDx + jumpDy * jumpDy + jumpDz * jumpDz > 250000f)
+                        _botPos = desiredPos;
                 }
 
                 float dx = desiredPos.X - _botPos.X;
@@ -537,7 +544,27 @@ namespace OWDirectMP.TestBot
                 float dz = desiredPos.Z - _botPos.Z;
                 float distSq = dx * dx + dy * dy + dz * dz;
 
-                if (_isAttachedToShip || (_playerOnRaft && _mode != BotMode.Stay) || distSq > 2500f)
+                bool wearingSuit = _suitOverride ?? (_playerWearingSuit || _jetpackOn || _mode == BotMode.Orbit);
+                bool jetpackReady = wearingSuit && _jetpackFuel > 0.02f && DateTime.UtcNow >= _jetpackCooldownUntilUtc;
+                bool wantsJetpack = wearingSuit && (_jetpackOn || (!_isAttachedToShip && !_playerOnRaft && (_mode == BotMode.Orbit || distSq > 20f)));
+                bool jetpackFiring = wantsJetpack && jetpackReady;
+
+                if (jetpackFiring)
+                {
+                    _jetpackFuel = Math.Max(0f, _jetpackFuel - 0.11f * dt);
+                    if (_jetpackFuel <= 0.001f)
+                    {
+                        _jetpackFuel = 0f;
+                        _jetpackCooldownUntilUtc = DateTime.UtcNow.AddSeconds(3.5);
+                        jetpackFiring = false;
+                    }
+                }
+                else
+                {
+                    _jetpackFuel = Math.Min(1f, _jetpackFuel + 0.22f * dt);
+                }
+
+                if (_isAttachedToShip || (_playerOnRaft && _mode != BotMode.Stay))
                 {
                     _botPos = desiredPos;
                     _botVel = _playerOnRaft ? _targetDerivedVel : new NetVec3(0f, 0f, 0f);
@@ -547,19 +574,13 @@ namespace OWDirectMP.TestBot
                     var delta = new NetVec3(dx, dy, dz);
                     float normalDelta = Dot(delta, up);
 
+                    // Smoothly climb/descend instead of snapping vertically
                     if (_mode == BotMode.Follow || _mode == BotMode.Patrol || _mode == BotMode.Explore)
                     {
-                        if (normalDelta > 0f)
-                        {
-                            _botPos = OffsetPos(_botPos, right, 0f, up, normalDelta, forward, 0f);
-                            normalDelta = 0f;
-                        }
-                        else if (normalDelta < 0f)
-                        {
-                            float stepN = normalDelta * Math.Min(1f, dt * 12f);
-                            _botPos = OffsetPos(_botPos, right, 0f, up, stepN, forward, 0f);
-                            normalDelta -= stepN;
-                        }
+                        float vertRate = jetpackFiring ? 7.5f : 4.5f;
+                        float stepN = normalDelta * Math.Min(1f, dt * vertRate);
+                        _botPos = OffsetPos(_botPos, right, 0f, up, stepN, forward, 0f);
+                        normalDelta -= stepN;
                     }
 
                     var tangentDelta = new NetVec3(
@@ -571,9 +592,12 @@ namespace OWDirectMP.TestBot
                     NetVec3 moveVec = (_mode == BotMode.Orbit || _mode == BotMode.GoTo) ? delta : tangentDelta;
 
                     float dist = (float)Math.Sqrt(moveDistSq);
+                    float maxSpeed = jetpackFiring
+                        ? (dist > 40f ? 32f : 16f)
+                        : 6.2f;
                     float speed = _mode == BotMode.Orbit
-                        ? 6.5f
-                        : Math.Min(14f, Math.Max(2.2f, dist * 4.5f));
+                        ? (jetpackFiring ? 6.5f : 4.5f)
+                        : Math.Min(maxSpeed, Math.Max(1.8f, dist * 3.5f));
                     if (dist > 0.02f)
                     {
                         float step = Math.Min(dist, speed * dt);
@@ -601,14 +625,13 @@ namespace OWDirectMP.TestBot
                     }
                 }
 
-                bool wearingSuit = _suitOverride ?? (_playerWearingSuit || _jetpackOn || _mode == BotMode.Orbit);
                 bool flashOn = _flashlightOverride ?? (_targetInDreamWorld ? true : _flashlightOn);
                 bool lanternFocused = _lanternFocusOverride ?? (_targetInDreamWorld && _lanternFocused);
 
                 sentFlags = wearingSuit ? PlayerStateFlags.WearingSuit : PlayerStateFlags.None;
                 if (flashOn) sentFlags |= PlayerStateFlags.FlashlightOn;
                 if (lanternFocused) sentFlags |= PlayerStateFlags.LanternFocused;
-                if (wearingSuit && (_jetpackOn || (!_isAttachedToShip && !_playerOnRaft && (_mode == BotMode.Orbit || distSq > 25f))))
+                if (jetpackFiring)
                     sentFlags |= PlayerStateFlags.JetpackOn;
 
                 if (_isAttachedToShip)
@@ -961,6 +984,8 @@ namespace OWDirectMP.TestBot
                         flashlightOn = _flashlightOverride ?? (_targetInDreamWorld ? true : _flashlightOn),
                         lanternFocused = _lanternFocusOverride ?? (_targetInDreamWorld && _lanternFocused),
                         jetpackOn = _jetpackOn,
+                        jetpackFuel = Math.Round(_jetpackFuel, 2),
+                        jetpackCooldownSec = Math.Round(Math.Max(0.0, (_jetpackCooldownUntilUtc - DateTime.UtcNow).TotalSeconds), 1),
                         probeLaunched = _probeLaunched,
                         autoReflexes = _autoReflexes,
                         lastThought = _world.LastAgentThought
@@ -1033,8 +1058,6 @@ namespace OWDirectMP.TestBot
                 lock (_stateLock)
                 {
                     _targetPlayerId = senderId;
-                    if (cmd.Contains("come") || cmd.Contains("tp") || cmd.Contains("بیا"))
-                        _botPos = _followPos;
                 }
                 ApplyAgentAction(new AgentActionRequest { TargetPlayerId = senderId, Mode = "Follow", Chat = $"Following {senderName}!" });
             }
