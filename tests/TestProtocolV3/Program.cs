@@ -360,6 +360,40 @@ class Program
                 throw new Exception("Expected ForceRestart=true when all players died");
             Console.WriteLine($"[PASS] All-players-dead auto TimeLoopSync ForceRestart triggered (Loop #{restartSyncAlice.LoopCount})");
 
+            // Disconnect all clients, then join a new solo player to verify empty-server loop reset
+            client1.Close();
+            client2.Close();
+            client3.Close();
+            await Task.Delay(500);
+
+            using var client4 = new TcpClient();
+            await client4.ConnectAsync("127.0.0.1", testPort);
+            using var stream4 = client4.GetStream();
+            byte[] joinDave = PacketSerializer.SerializeJoinRequest(new JoinRequestPacket
+            {
+                ProtocolVersion = ProtocolConstants.ProtocolVersion,
+                PlayerName = "Dave",
+                ModVersion = "test"
+            });
+            await stream4.WriteAsync(joinDave, 0, joinDave.Length);
+            var frame4 = await PacketSerializer.ReadFrameAsync(stream4, CancellationToken.None);
+            if (!frame4.HasValue || frame4.Value.Type != PacketType.JoinResponse)
+                throw new Exception($"Expected JoinResponse on Dave, got {frame4?.Type}");
+            var respDave = PacketSerializer.DeserializeJoinResponse(frame4.Value.Payload);
+            if (!respDave.Accepted || respDave.ExistingPlayers.Count != 0 || respDave.CurrentLoopElapsed >= 1.5f || respDave.LoopCount <= restartSyncAlice.LoopCount)
+                throw new Exception($"Empty-server loop reset failed: elapsed={respDave.CurrentLoopElapsed}, loop={respDave.LoopCount}");
+            Console.WriteLine($"[PASS] Empty-server join reset loop to 00:00 (Loop #{respDave.LoopCount}, elapsed={respDave.CurrentLoopElapsed:F2}s)");
+
+            // Wait past 2.5s auto-reset cooldown, then solo Dave dies -> verify loop resets
+            await Task.Delay(2600);
+            byte[] daveDeadBytes = PacketSerializer.SerializePlayerState(new PlayerStatePacket { PlayerId = respDave.AssignedPlayerId, RefBodyId = 2, Flags = PlayerStateFlags.IsDead });
+            await stream4.WriteAsync(daveDeadBytes, 0, daveDeadBytes.Length);
+            var restartFrameDave = await ReadNextTimeLoopRestartAsync(stream4);
+            var restartSyncDave = PacketSerializer.DeserializeTimeLoopSync(restartFrameDave.Payload);
+            if (!restartSyncDave.ForceRestart)
+                throw new Exception("Expected ForceRestart=true when solo player died");
+            Console.WriteLine($"[PASS] Solo-player-dead auto TimeLoopSync ForceRestart triggered (Loop #{restartSyncDave.LoopCount})");
+
             Console.WriteLine("\n=======================================================");
             Console.WriteLine("ALL PROTOCOL V3 INTEGRATION CHECKS PASSED WITH 0 ERRORS");
             Console.WriteLine("=======================================================\n");

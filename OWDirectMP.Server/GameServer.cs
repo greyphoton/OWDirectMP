@@ -239,13 +239,19 @@ public sealed class GameServer
                     }
 
                     string uniqueName = MakeUniqueName(joinReq.PlayerName);
-                    session.MarkJoined(uniqueName);
-
-                    (float elapsed, int loopCount) = GetLoopState();
                     var existing = _sessions.Values
                         .Where(s => s.IsJoined && s.PlayerId != session.PlayerId)
                         .Select(s => new PlayerInfo { PlayerId = s.PlayerId, Name = s.PlayerName })
                         .ToList();
+
+                    if (existing.Count == 0)
+                    {
+                        ResetLoop(broadcast: false);
+                        Log($"First player '{uniqueName}' joined empty server -> reset loop to Loop #{_loopCount} (00:00)");
+                    }
+
+                    session.MarkJoined(uniqueName);
+                    (float elapsed, int loopCount) = GetLoopState();
 
                     session.EnqueueSend(PacketSerializer.SerializeJoinResponse(new JoinResponsePacket
                     {

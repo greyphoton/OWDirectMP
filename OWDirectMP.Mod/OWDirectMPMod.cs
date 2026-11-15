@@ -221,6 +221,8 @@ namespace OWDirectMP.Mod
         {
             if (!_netClient.IsJoined || SharedWorldManager.IsSharedLoopRestarting)
                 return false;
+            if (_proxies.Count == 0)
+                return false;
             if (SharedWorldManager.CheckShouldWakeInDreamWorld(dm))
                 return false;
             return true;
@@ -1352,7 +1354,8 @@ namespace OWDirectMP.Mod
                         }
 
                         _menuUI?.AddChatLine($"Joined as #{resp.AssignedPlayerId} '{_playerName}'. Players online: {_proxies.Count + 1}");
-                        ApplyServerTimeLoop(resp.CurrentLoopElapsed, forceRestart: false);
+                        bool firstInEmptyServer = _proxies.Count == 0 && resp.CurrentLoopElapsed < 2.0f && IsPlayableScene(LoadManager.GetCurrentScene());
+                        ApplyServerTimeLoop(resp.CurrentLoopElapsed, forceRestart: firstInEmptyServer);
 
                         if (_syncShipLog)
                         {
@@ -1842,6 +1845,8 @@ namespace OWDirectMP.Mod
             {
                 if (forceRestart)
                 {
+                    if (SharedWorldManager.IsSharedLoopRestarting)
+                        return;
                     _serverLoopElapsed = 0f;
                     _hasServerLoopSync = true;
                     _menuUI?.SetMenuOpen(false);
