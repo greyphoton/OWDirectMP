@@ -54,6 +54,7 @@ namespace OWDirectMP.Mod
         private Key _toggleKey = Key.F8;
         private bool _menuOpen;
         private bool _inputModePushed;
+        private bool _chatWasFocused;
 
         public event Action<string, int, string>? OnConnectClicked;
         public event Action? OnDisconnectClicked;
@@ -320,7 +321,7 @@ namespace OWDirectMP.Mod
                 }
                 else if (_menuOpen && (kb[Key.Enter].wasPressedThisFrame || kb[Key.NumpadEnter].wasPressedThisFrame))
                 {
-                    if (_chatInput != null && _chatInput.isFocused)
+                    if (_chatInput != null && (_chatInput.isFocused || _chatWasFocused))
                         SubmitChat();
                 }
                 else if (IsPassengerMode && !_menuOpen && !OWTime.IsPaused() && !PlayerState.IsDead() && kb[Key.Space].wasPressedThisFrame)
@@ -328,6 +329,8 @@ namespace OWDirectMP.Mod
                     OnExitPassengerShipClicked?.Invoke();
                 }
             }
+
+            _chatWasFocused = _menuOpen && _chatInput != null && _chatInput.isFocused;
 
             // Expire toast messages
             if (_toastLines.Count > 0)

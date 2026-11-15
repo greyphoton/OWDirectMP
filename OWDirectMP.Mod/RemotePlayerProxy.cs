@@ -55,6 +55,8 @@ namespace OWDirectMP.Mod
         private readonly List<Renderer> _headRenderers = new List<Renderer>();
         private readonly Color _accentColor;
         private bool _spectatorHideHead;
+        private int _appliedLightMode = -1;
+        private float _lastGroundLift;
 
         public static bool SuppressRemoteShipProxies { get; set; } = true;
 
@@ -888,8 +890,14 @@ namespace OWDirectMP.Mod
                     UpdateSuitVisualState(wearingSuit);
 
                     bool jetpackOn = wearingSuit && (_playerFlags & PlayerStateFlags.JetpackOn) != 0;
+                    _lastGroundLift = 0f;
                     if (!skipGroundAdjust)
-                        worldPos = AdjustForGroundSurface(worldPos, worldRot, jetpackOn, inShip);
+                    {
+                        Vector3 adjustedPos = AdjustForGroundSurface(worldPos, worldRot, jetpackOn, inShip);
+                        Vector3 upDir = worldRot * Vector3.up;
+                        _lastGroundLift = Vector3.Dot(adjustedPos - worldPos, upDir);
+                        worldPos = adjustedPos;
+                    }
 
                     if (!_playerRoot.activeSelf)
                         _playerRoot.SetActive(true);
@@ -907,18 +915,20 @@ namespace OWDirectMP.Mod
                     bool flashOn = FlashlightOn;
                     bool lanternFocused = LanternFocused;
                     bool lanternLit = LanternLit;
-                    _flashlight.enabled = flashOn || lanternFocused || lanternLit;
-                    if (flashOn)
+                    bool anyLight = flashOn || lanternFocused || lanternLit;
+                    if (_flashlight.enabled != anyLight)
+                        _flashlight.enabled = anyLight;
+
+                    int targetLightMode = flashOn ? 1 : (lanternFocused ? 2 : (lanternLit ? 3 : 0));
+                    if (targetLightMode != _appliedLightMode)
                     {
-                        ApplyLightPreset(_flashlight, GetFlashlightPreset());
-                    }
-                    else if (lanternFocused)
-                    {
-                        ApplyLightPreset(_flashlight, GetLanternPreset(focused: true));
-                    }
-                    else if (lanternLit)
-                    {
-                        ApplyLightPreset(_flashlight, GetLanternPreset(focused: false));
+                        _appliedLightMode = targetLightMode;
+                        if (targetLightMode == 1)
+                            ApplyLightPreset(_flashlight, GetFlashlightPreset());
+                        else if (targetLightMode == 2)
+                            ApplyLightPreset(_flashlight, GetLanternPreset(focused: true));
+                        else if (targetLightMode == 3)
+                            ApplyLightPreset(_flashlight, GetLanternPreset(focused: false));
                     }
                     if (_flashlightBulb != null && _flashlightBulb.activeSelf != flashOn)
                         _flashlightBulb.SetActive(flashOn);
@@ -1013,39 +1023,57 @@ namespace OWDirectMP.Mod
 
         public void LateUpdate()
         {
-            if (_playerRoot == null || !_playerRoot.activeSelf)
+            if (_playerRoot == null)
                 return;
 
             OWCamera? cam = Locator.GetActiveCamera();
 
-            if (IsInShip || IsAtFlightConsole || IsPassengerOnShip)
+            if (_playerRoot.activeSelf)
             {
-                Transform? shipTf = Locator.GetShipTransform();
-                if (shipTf != null)
+                if (IsInShip || IsAtFlightConsole || IsPassengerOnShip)
                 {
-                    _playerRoot.transform.SetPositionAndRotation(shipTf.TransformPoint(_mountedShipLocalPos), shipTf.rotation * _mountedShipLocalRot);
+                    Transform? shipTf = Locator.GetShipTransform();
+                    if (shipTf != null)
+                    {
+                        _playerRoot.transform.SetPositionAndRotation(shipTf.TransformPoint(_mountedShipLocalPos), shipTf.rotation * _mountedShipLocalRot);
+                    }
                 }
-            }
-            else if (HasActiveMountedRaft())
-            {
-                Transform mountedTf = GetMountedRaftTransform()!;
-                Vector3 candidateWorldPos = mountedTf.TransformPoint(_mountedRaftLocalPos);
-                if (!AstroSyncHelper.TryToWorld(_playerRefBodyId, _playerTargetPos, _playerTargetRot, out Vector3 trueWorldPos, out _) ||
-                    (candidateWorldPos - trueWorldPos).sqrMagnitude <= 36f)
+                else if (HasActiveMountedRaft())
                 {
-                    _playerRoot.transform.SetPositionAndRotation(
-                        candidateWorldPos,
-                        mountedTf.rotation * _mountedRaftLocalRot);
+                    Transform mountedTf = GetMountedRaftTransform()!;
+                    Vector3 candidateWorldPos = mountedTf.TransformPoint(_mountedRaftLocalPos);
+                    if (!AstroSyncHelper.TryToWorld(_playerRefBodyId, _playerTargetPos, _playerTargetRot, out Vector3 trueWorldPos, out _) ||
+                        (candidateWorldPos - trueWorldPos).sqrMagnitude <= 36f)
+                    {
+                        _playerRoot.transform.SetPositionAndRotation(
+                            candidateWorldPos,
+                            mountedTf.rotation * _mountedRaftLocalRot);
+                    }
+                    else
+                    {
+                        _mountedAnimWorldVel = Vector3.zero;
+                        ClearMountedRaft();
+                    }
                 }
-                else
+                else if (_hasPlayerState && AstroSyncHelper.TryToWorld(_playerRefBodyId, _playerCurrPos, _playerCurrRot, out Vector3 lateWorldPos, out Quaternion lateWorldRot))
                 {
-                    _mountedAnimWorldVel = Vector3.zero;
-                    ClearMountedRaft();
+                    // Re-project after FixedUpdate so rotating bodies (e.g. The Stranger) & floating-origin shifts stay locked without 1-frame drift.
+                    if (Mathf.Abs(_lastGroundLift) > 0.0001f)
+                        lateWorldPos += (lateWorldRot * Vector3.up) * _lastGroundLift;
+                    _playerRoot.transform.SetPositionAndRotation(lateWorldPos, lateWorldRot);
                 }
+
+                if (cam != null && !_spectatorHideHead)
+                    Billboard(_playerNameTagTransform, cam.transform);
             }
 
-            if (cam != null)
-                Billboard(_playerNameTagTransform, cam.transform);
+            if (_shipRoot != null && _shipRoot.activeSelf && _hasShipState &&
+                AstroSyncHelper.TryToWorld(_shipRefBodyId, _shipCurrPos, _shipCurrRot, out Vector3 lateShipPos, out Quaternion lateShipRot))
+            {
+                _shipRoot.transform.SetPositionAndRotation(lateShipPos, lateShipRot);
+                if (cam != null)
+                    Billboard(_shipNameTagTransform, cam.transform);
+            }
         }
 
         private void UpdatePlayerAnimator(float dt, bool jetpackOn)
@@ -1081,6 +1109,8 @@ namespace OWDirectMP.Mod
             }
 
             _smoothedAnimLocalVel = Vector3.Lerp(_smoothedAnimLocalVel, bodyLocalVel, Mathf.Clamp01(dt * 12f));
+            if (_smoothedAnimLocalVel.sqrMagnitude < 0.01f && bodyLocalVel.sqrMagnitude < 0.01f)
+                _smoothedAnimLocalVel = Vector3.zero;
 
             bool grounded = !jetpackOn && Mathf.Abs(_smoothedAnimLocalVel.y) < 1.5f;
             _playerAnimator.SetFloat("RunSpeedX", Mathf.Clamp(_smoothedAnimLocalVel.x / 3f, -2f, 2f));
