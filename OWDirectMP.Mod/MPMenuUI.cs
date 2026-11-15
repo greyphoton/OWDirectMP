@@ -617,9 +617,11 @@ namespace OWDirectMP.Mod
                 new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f), new Vector2(0.5f, 0.5f),
                 new Vector2(125f, -50f), new Vector2(460f, 210f),
                 new Color(0.04f, 0.05f, 0.08f, 0.9f));
+            chatBg.AddComponent<RectMask2D>();
 
             _chatLogText = CreateText(chatBg.transform, font, string.Empty, 14,
                 new Vector2(0f, 0f), new Vector2(440f, 194f), TextAnchor.LowerLeft, new Color(0.92f, 0.94f, 0.98f));
+            _chatLogText.verticalOverflow = VerticalWrapMode.Overflow;
 
             _chatInput = CreateInputField(_menuPanel.transform, font, "",
                 new Vector2(75f, -184f), new Vector2(360f, 34f), placeholderText: "Type chat message and press Enter...");
