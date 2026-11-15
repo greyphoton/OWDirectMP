@@ -308,7 +308,7 @@ namespace OWDirectMP.TestBot
 
             bool isDead = snap.IsDead;
             bool inShip = snap.InShip;
-            bool inDream = ps.RefBodyId == 20;
+            bool inDream = ps.RefBodyId == 20 && !inShip;
 
             if (!wasDead && isDead)
             {

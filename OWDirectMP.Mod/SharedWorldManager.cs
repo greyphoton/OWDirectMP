@@ -3552,9 +3552,10 @@ namespace OWDirectMP.Mod
                 {
                     string key = ((int)kind).ToString() + ":" + path;
                     float now = Time.unscaledTime;
+                    float dedupWindow = (kind == WorldObjectKind.Door && state == 2) ? 2.5f : 0.35f;
                     if (_lastNotifyObjectSent.TryGetValue(key, out var prev) &&
                         prev.State == state &&
-                        now - prev.SentAt < 0.35f)
+                        now - prev.SentAt < dedupWindow)
                     {
                         return;
                     }

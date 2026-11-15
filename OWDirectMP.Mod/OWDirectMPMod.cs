@@ -1199,7 +1199,7 @@ namespace OWDirectMP.Mod
                 if (!ok)
                     ok = proxy.TryGetPlayerWorldLocation(out targetPos, out targetRot, out refId);
 
-                if (ok && refId > 1 && targetPos.sqrMagnitude > 100f)
+                if (ok && refId > 1)
                 {
                     float dist = Vector3.Distance(localPos, targetPos);
                     markerList.Add(new PlayerMarkerData

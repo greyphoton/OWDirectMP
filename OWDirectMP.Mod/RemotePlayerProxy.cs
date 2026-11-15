@@ -756,6 +756,31 @@ namespace OWDirectMP.Mod
                 refBodyId = -1;
                 return false;
             }
+
+            if ((IsInShip || IsAtFlightConsole || IsPassengerOnShip) && Locator.GetShipTransform() is Transform shipTf)
+            {
+                worldPos = shipTf.TransformPoint(_mountedShipLocalPos);
+                worldRot = shipTf.rotation * _mountedShipLocalRot;
+                refBodyId = _playerRefBodyId > 1 ? _playerRefBodyId : 2;
+                return true;
+            }
+
+            if (HasActiveMountedRaft() && GetMountedRaftTransform() is Transform raftTf)
+            {
+                worldPos = raftTf.TransformPoint(_mountedRaftLocalPos);
+                worldRot = raftTf.rotation * _mountedRaftLocalRot;
+                refBodyId = _playerRefBodyId > 1 ? _playerRefBodyId : 2;
+                return true;
+            }
+
+            if (_playerRoot != null && _playerRoot.activeInHierarchy)
+            {
+                worldPos = _playerRoot.transform.position;
+                worldRot = _playerRoot.transform.rotation;
+                refBodyId = _playerRefBodyId;
+                return true;
+            }
+
             refBodyId = _playerRefBodyId;
             return AstroSyncHelper.TryToWorld(_playerRefBodyId, _playerTargetPos, _playerTargetRot, out worldPos, out worldRot);
         }
