@@ -909,6 +909,14 @@ namespace OWDirectMP.TestBot
             {
                 ApplyAgentAction(new AgentActionRequest { Suit = "auto", Chat = "Spacesuit synced (AUTO)." });
             }
+            else if (cmd.Contains("close hatch") || cmd.Contains("close door") || cmd.Contains("daro beband") || cmd.Contains("در رو ببند"))
+            {
+                ApplyAgentAction(new AgentActionRequest { HatchOpen = false, Chat = "Closing ship hatch." });
+            }
+            else if (cmd.Contains("open hatch") || cmd.Contains("open door") || cmd.Contains("daro baz") || cmd.Contains("در رو باز"))
+            {
+                ApplyAgentAction(new AgentActionRequest { HatchOpen = true, Chat = "Opening ship hatch." });
+            }
             else if (cmd.Contains("attach") || cmd.Contains("buckle") || cmd.Contains("بیا سفینه"))
             {
                 ApplyAgentAction(new AgentActionRequest { TargetPlayerId = senderId, AttachToShip = true, Chat = "Boarded your ship." });
