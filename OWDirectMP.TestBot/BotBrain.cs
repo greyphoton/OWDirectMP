@@ -71,6 +71,7 @@ namespace OWDirectMP.TestBot
         private NetVec3 _botRaftLocalPos = new NetVec3(0.85f, 1.0f, -0.35f);
 
         private bool _manualShipAttach;
+        private bool _manualShipDetach;
         private bool _isAttachedToShip;
         private uint _hostShipPlayerId;
 
@@ -79,6 +80,7 @@ namespace OWDirectMP.TestBot
         private bool _lanternFocused;
         private bool? _lanternFocusOverride;
         private bool _jetpackOn;
+        private bool _jetpackCurrentlyFiring;
         private bool? _suitOverride;
         private bool _probeLaunched;
         private bool _autoReflexes = true;
@@ -170,6 +172,7 @@ namespace OWDirectMP.TestBot
                             {
                                 _isAttachedToShip = false;
                                 _manualShipAttach = false;
+                                _manualShipDetach = false;
                                 _hostShipPlayerId = 0;
                             }
                         }
@@ -397,7 +400,10 @@ namespace OWDirectMP.TestBot
 
                 if (_autoReflexes)
                 {
-                    if (inShip && !_isAttachedToShip && !isDead)
+                    if (!inShip)
+                        _manualShipDetach = false;
+
+                    if (inShip && !_isAttachedToShip && !_manualShipDetach && !isDead)
                     {
                         _isAttachedToShip = true;
                         _hostShipPlayerId = _targetPlayerId;
@@ -544,9 +550,10 @@ namespace OWDirectMP.TestBot
                 float dz = desiredPos.Z - _botPos.Z;
                 float distSq = dx * dx + dy * dy + dz * dz;
 
-                bool wearingSuit = _suitOverride ?? (_playerWearingSuit || _jetpackOn || _mode == BotMode.Orbit);
-                bool jetpackReady = wearingSuit && _jetpackFuel > 0.02f && DateTime.UtcNow >= _jetpackCooldownUntilUtc;
-                bool wantsJetpack = wearingSuit && (_jetpackOn || (!_isAttachedToShip && !_playerOnRaft && (_mode == BotMode.Orbit || distSq > 20f)));
+                bool inDreamWorld = _botRefBodyId == 20;
+                bool wearingSuit = _suitOverride ?? (!inDreamWorld && (_playerWearingSuit || _jetpackOn || _mode == BotMode.Orbit));
+                bool jetpackReady = !inDreamWorld && wearingSuit && _jetpackFuel > 0f && DateTime.UtcNow >= _jetpackCooldownUntilUtc;
+                bool wantsJetpack = !inDreamWorld && wearingSuit && (_jetpackOn || (!_isAttachedToShip && !_playerOnRaft && (_mode == BotMode.Orbit || distSq > 20f)));
                 bool jetpackFiring = wantsJetpack && jetpackReady;
 
                 if (jetpackFiring)
@@ -563,6 +570,7 @@ namespace OWDirectMP.TestBot
                 {
                     _jetpackFuel = Math.Min(1f, _jetpackFuel + 0.22f * dt);
                 }
+                _jetpackCurrentlyFiring = jetpackFiring;
 
                 if (_isAttachedToShip || (_playerOnRaft && _mode != BotMode.Stay))
                 {
@@ -802,6 +810,7 @@ namespace OWDirectMP.TestBot
                 if (req.AttachToShip.HasValue)
                 {
                     _manualShipAttach = req.AttachToShip.Value;
+                    _manualShipDetach = !req.AttachToShip.Value;
                     _isAttachedToShip = req.AttachToShip.Value;
                     _hostShipPlayerId = _isAttachedToShip ? _targetPlayerId : 0;
                     SendPassengerSync(_isAttachedToShip, _hostShipPlayerId);
@@ -983,7 +992,7 @@ namespace OWDirectMP.TestBot
                         wearingSuit = _suitOverride ?? (_playerWearingSuit || _jetpackOn || _mode == BotMode.Orbit),
                         flashlightOn = _flashlightOverride ?? (_targetInDreamWorld ? true : _flashlightOn),
                         lanternFocused = _lanternFocusOverride ?? (_targetInDreamWorld && _lanternFocused),
-                        jetpackOn = _jetpackOn,
+                        jetpackOn = _jetpackCurrentlyFiring,
                         jetpackFuel = Math.Round(_jetpackFuel, 2),
                         jetpackCooldownSec = Math.Round(Math.Max(0.0, (_jetpackCooldownUntilUtc - DateTime.UtcNow).TotalSeconds), 1),
                         probeLaunched = _probeLaunched,
@@ -1000,6 +1009,13 @@ namespace OWDirectMP.TestBot
         {
             if (!_autoReflexes)
                 return;
+
+            // Never react to other automated bots so two bots cannot trigger an infinite chat loop.
+            if (senderName.StartsWith("AntigravityBot", StringComparison.OrdinalIgnoreCase) ||
+                senderName.StartsWith("TestBot", StringComparison.OrdinalIgnoreCase))
+            {
+                return;
+            }
 
             string cmd = (rawText ?? string.Empty).Trim().ToLowerInvariant();
             if (cmd.Length == 0)
@@ -1053,7 +1069,7 @@ namespace OWDirectMP.TestBot
             {
                 ApplyAgentAction(new AgentActionRequest { Mode = "Stay", Chat = "Staying here." });
             }
-            else if (cmd.Contains("come") || cmd.Contains("tp") || cmd.Contains("follow") || cmd.Contains("بیا") || cmd.Contains("دنبال"))
+            else if (cmd.Contains("come") || System.Text.RegularExpressions.Regex.IsMatch(cmd, @"\btp\b") || cmd.Contains("follow") || cmd.Contains("بیا") || cmd.Contains("دنبال"))
             {
                 lock (_stateLock)
                 {

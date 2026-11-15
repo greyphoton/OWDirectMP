@@ -209,6 +209,17 @@ class Program
                 (WorldObjectKind.HauntedCandle, "/DreamWorld/HauntedCandle_0", 0),
                 (WorldObjectKind.NomaiGateway, "/EmberTwin/Gateway_0", 1),
                 (WorldObjectKind.Sarcophagus, "/DreamWorld/PrisonSarcophagus", 2),
+                (WorldObjectKind.DreamCandle, "/DreamWorld/DreamCandle_0", 1),
+                (WorldObjectKind.GhostDoor, "/TheStranger/GhostDoor_0", 1),
+                (WorldObjectKind.DreamObjectProjector, "/DreamWorld/RaftProjector_0", 1),
+                (WorldObjectKind.DreamProjection, "/DreamWorld/BridgeProjection_0", 1),
+                (WorldObjectKind.RaftDock, "/TheStranger/RaftDock_0", 1),
+                (WorldObjectKind.GhostElevator, "/DreamWorld/GhostElevator_0", 1),
+                (WorldObjectKind.PrisonCellElevator, "/DreamWorld/PrisonCellElevator_0", 1),
+                (WorldObjectKind.WineCellarSwitch, "/DreamWorld/WineCellarSwitch_0", 1),
+                (WorldObjectKind.TorchProjector, "/DreamWorld/TorchProjector_0", 1),
+                (WorldObjectKind.EclipseCode, "/TheStranger/EclipseCode_0", 3),
+                (WorldObjectKind.RotaryDial, "/TheStranger/RotaryDial_0", 2),
             };
             foreach (var (kind, path, stateVal) in newWorldKinds)
             {
@@ -286,9 +297,11 @@ class Program
             bool hasLinearElev = snapCharlie.ObjectStates.Exists(o => o.Kind == WorldObjectKind.LinearElevator && o.ObjectPath == "/TimberHearth/LaunchElevator" && o.StateValue == 1);
             bool hasNomaiElev = snapCharlie.ObjectStates.Exists(o => o.Kind == WorldObjectKind.NomaiElevator && o.ObjectPath == "/BrittleHollow/HangingCityElevator" && o.StateValue == 1);
             bool hasSarco = snapCharlie.ObjectStates.Exists(o => o.Kind == WorldObjectKind.Sarcophagus && o.ObjectPath == "/DreamWorld/PrisonSarcophagus" && o.StateValue == 2);
-            if (!hasDoor || !hasSlide || !hasLinearElev || !hasNomaiElev || !hasSarco)
-                throw new Exception($"Missing world object state in Charlie snapshot: hasDoor={hasDoor}, hasSlide={hasSlide}, hasLinearElev={hasLinearElev}, hasNomaiElev={hasNomaiElev}, hasSarco={hasSarco}");
-            Console.WriteLine($"[PASS] Charlie snapshot verified: {snapCharlie.ObjectStates.Count} ObjectState(s) including NomaiDoor, SlideProjector, LinearElevator, NomaiElevator, Sarcophagus");
+            bool hasDreamProj = snapCharlie.ObjectStates.Exists(o => o.Kind == WorldObjectKind.DreamObjectProjector && o.ObjectPath == "/DreamWorld/RaftProjector_0" && o.StateValue == 1);
+            bool hasEclipseCode = snapCharlie.ObjectStates.Exists(o => o.Kind == WorldObjectKind.EclipseCode && o.ObjectPath == "/TheStranger/EclipseCode_0" && o.StateValue == 3);
+            if (!hasDoor || !hasSlide || !hasLinearElev || !hasNomaiElev || !hasSarco || !hasDreamProj || !hasEclipseCode)
+                throw new Exception($"Missing world object state in Charlie snapshot: hasDoor={hasDoor}, hasSlide={hasSlide}, hasLinearElev={hasLinearElev}, hasNomaiElev={hasNomaiElev}, hasSarco={hasSarco}, hasDreamProj={hasDreamProj}, hasEclipseCode={hasEclipseCode}");
+            Console.WriteLine($"[PASS] Charlie snapshot verified: {snapCharlie.ObjectStates.Count} ObjectState(s) including NomaiDoor, SlideProjector, LinearElevator, NomaiElevator, Sarcophagus, DreamProjector, EclipseCode");
 
             // Charlie receives active passenger state
             var frameCharliePax = await PacketSerializer.ReadFrameAsync(stream3, CancellationToken.None);
