@@ -63,6 +63,7 @@ namespace OWDirectMP.Mod
         private static readonly List<RemotePlayerProxy> _activeProxies = new List<RemotePlayerProxy>();
         public static IReadOnlyList<RemotePlayerProxy> ActiveProxies => _activeProxies;
 
+        public static Transform? SpectatorCameraTransform { get; set; }
         public uint PlayerId { get; }
         public string PlayerName { get; }
 
@@ -964,8 +965,11 @@ namespace OWDirectMP.Mod
 
                     UpdatePlayerAnimator(dt, jetpackOn);
 
-                    if (cam != null && !_spectatorHideHead)
-                        Billboard(_playerNameTagTransform, cam.transform);
+                    Transform? billboardCamTf = (SharedWorldManager.IsLocalSpectating && SpectatorCameraTransform != null)
+                        ? SpectatorCameraTransform
+                        : cam?.transform;
+                    if (billboardCamTf != null && !_spectatorHideHead)
+                        Billboard(_playerNameTagTransform, billboardCamTf);
                 }
                 else if (_playerRoot.activeSelf)
                 {
@@ -1248,7 +1252,7 @@ namespace OWDirectMP.Mod
                 return false;
             }
 
-            eyePos = bodyPos + bodyRot * new Vector3(0f, 0.84f, 0.08f);
+            eyePos = bodyPos + bodyRot * new Vector3(0f, 0.90f, 0.26f);
             eyeRot = bodyRot;
             return true;
         }

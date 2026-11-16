@@ -426,6 +426,7 @@ namespace OWDirectMP.Mod
                 {
                     _spectatorCamObj.transform.SetPositionAndRotation(eyePos, eyeRot);
                 }
+                RemotePlayerProxy.SpectatorCameraTransform = _spectatorCamObj.transform;
                 else
                 {
                     Vector3 up = (bodyRot * Vector3.up).normalized;
