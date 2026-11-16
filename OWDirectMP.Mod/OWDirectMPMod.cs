@@ -1971,6 +1971,27 @@ namespace OWDirectMP.Mod
 
         private string DebugWarpLocalPlayer(int refBodyId, float x, float y, float z)
         {
+            if (refBodyId == (int)AstroObject.Name.DreamWorld)
+            {
+                DreamWorldController? dwc = Locator.GetDreamWorldController();
+                DreamArrivalPoint[] arrivals = Resources.FindObjectsOfTypeAll<DreamArrivalPoint>();
+                DreamArrivalPoint? pt = null;
+                for (int i = 0; i < arrivals.Length; i++)
+                {
+                    if (arrivals[i] != null && arrivals[i].gameObject.scene.IsValid())
+                    {
+                        pt = arrivals[i];
+                        break;
+                    }
+                }
+                if (dwc != null && pt != null)
+                {
+                    SharedWorldManager.SetWarpInvincible(4.0f);
+                    dwc.SpawnInDreamWorld(pt);
+                    return $"{{\"ok\":true,\"refBodyId\":{refBodyId},\"dreamArrival\":\"{pt.name}\"}}";
+                }
+            }
+
             OWRigidbody? body = Locator.GetPlayerBody();
             if (body == null)
                 return "{\"ok\":false,\"error\":\"No player body\"}";
