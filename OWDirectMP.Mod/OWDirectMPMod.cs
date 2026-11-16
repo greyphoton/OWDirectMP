@@ -422,11 +422,11 @@ namespace OWDirectMP.Mod
                 foreach (var p in _proxies.Values)
                     p.SetFirstPersonSpectatorMode(p == target && !_spectateThirdPerson);
 
+                RemotePlayerProxy.SpectatorCameraTransform = _spectatorCamObj.transform;
                 if (!_spectateThirdPerson)
                 {
                     _spectatorCamObj.transform.SetPositionAndRotation(eyePos, eyeRot);
                 }
-                RemotePlayerProxy.SpectatorCameraTransform = _spectatorCamObj.transform;
                 else
                 {
                     Vector3 up = (bodyRot * Vector3.up).normalized;
