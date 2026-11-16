@@ -107,12 +107,12 @@ namespace OWDirectMP.Mod
 
                     string resultJson = await RunOnMainThreadAsync(() =>
                     {
-                        Camera? cam = Camera.main;
+                        Camera? cam = Locator.GetActiveCamera()?.mainCamera ?? Camera.main;
                         if (cam == null)
-                            return "{\"ok\":false,\"error\":\"No Camera.main\"}";
+                            return "{\"ok\":false,\"error\":\"No active camera\"}";
 
-                        int w = Mathf.Max(640, Screen.width);
-                        int h = Mathf.Max(360, Screen.height);
+                        int w = 800;
+                        int h = 450;
                         var rt = new RenderTexture(w, h, 24);
                         var prevTarget = cam.targetTexture;
                         var prevActive = RenderTexture.active;
@@ -124,13 +124,18 @@ namespace OWDirectMP.Mod
                             var tex = new Texture2D(w, h, TextureFormat.RGB24, false);
                             tex.ReadPixels(new Rect(0, 0, w, h), 0, 0);
                             tex.Apply();
-                            var encodeMethod = HarmonyLib.AccessTools.Method("UnityEngine.ImageConversion:EncodeToPNG", new[] { typeof(Texture2D) });
-                            if (encodeMethod == null)
-                                return "{\"ok\":false,\"error\":\"ImageConversion.EncodeToPNG not found\"}";
-                            byte[]? png = encodeMethod.Invoke(null, new object[] { tex }) as byte[];
-                            if (png == null)
-                                return "{\"ok\":false,\"error\":\"EncodeToPNG returned null\"}";
-                            File.WriteAllBytes(targetPath, png);
+                            var encodeJpg = HarmonyLib.AccessTools.Method("UnityEngine.ImageConversion:EncodeToJPG", new[] { typeof(Texture2D), typeof(int) });
+                            byte[]? bytes = encodeJpg != null
+                                ? encodeJpg.Invoke(null, new object[] { tex, 65 }) as byte[]
+                                : null;
+                            if (bytes == null)
+                            {
+                                var encodePng = HarmonyLib.AccessTools.Method("UnityEngine.ImageConversion:EncodeToPNG", new[] { typeof(Texture2D) });
+                                bytes = encodePng?.Invoke(null, new object[] { tex }) as byte[];
+                            }
+                            if (bytes == null)
+                                return "{\"ok\":false,\"error\":\"Encode failed\"}";
+                            File.WriteAllBytes(targetPath, bytes);
                             UnityEngine.Object.Destroy(tex);
                         }
                         finally
