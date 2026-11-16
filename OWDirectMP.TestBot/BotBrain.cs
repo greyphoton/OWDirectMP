@@ -1012,7 +1012,7 @@ namespace OWDirectMP.TestBot
                         position = new { x = _botPos.X, y = _botPos.Y, z = _botPos.Z },
                         attachedToShip = _isAttachedToShip,
                         hostShipPlayerId = _hostShipPlayerId,
-                        wearingSuit = _suitOverride ?? (_playerWearingSuit || _jetpackOn || _mode == BotMode.Orbit),
+                        wearingSuit = _suitOverride ?? (_botRefBodyId != 20 && (_playerWearingSuit || _jetpackOn || _mode == BotMode.Orbit)),
                         flashlightOn = _flashlightOverride ?? (_targetInDreamWorld ? true : _flashlightOn),
                         lanternFocused = _lanternFocusOverride ?? (_targetInDreamWorld && _lanternFocused),
                         jetpackOn = _jetpackCurrentlyFiring,

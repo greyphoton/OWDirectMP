@@ -916,7 +916,7 @@ namespace OWDirectMP.Mod
 
                 if (hasWorldPose)
                 {
-                    bool wearingSuit = (_playerFlags & PlayerStateFlags.WearingSuit) != 0;
+                    bool wearingSuit = (_playerFlags & PlayerStateFlags.WearingSuit) != 0 && !IsInDreamWorld;
                     UpdateSuitVisualState(wearingSuit);
 
                     bool jetpackOn = wearingSuit && (_playerFlags & PlayerStateFlags.JetpackOn) != 0;
