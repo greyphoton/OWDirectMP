@@ -1987,7 +1987,7 @@ namespace OWDirectMP.Mod
                 if (dwc != null && pt != null)
                 {
                     SharedWorldManager.SetWarpInvincible(4.0f);
-                    dwc.SpawnInDreamWorld(pt);
+                    dwc.SpawnInDreamWorld(pt.GetLocation(), pt);
                     return $"{{\"ok\":true,\"refBodyId\":{refBodyId},\"dreamArrival\":\"{pt.name}\"}}";
                 }
             }
