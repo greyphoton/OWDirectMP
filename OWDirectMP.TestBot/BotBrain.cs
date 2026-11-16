@@ -39,6 +39,8 @@ namespace OWDirectMP.TestBot
         public bool? ClearAim { get; set; }
         public bool? AutoReflexes { get; set; }
         public string? Thought { get; set; }
+        public float? TimeLoopElapsed { get; set; }
+        public bool? TimeLoopReset { get; set; }
     }
 
     internal sealed class NetVec3Dto
@@ -836,6 +838,27 @@ namespace OWDirectMP.TestBot
                     _jumpVelY = 6.5f;
                     applied.Add("jump");
                 }
+
+                if (req.TimeLoopReset == true)
+                {
+                    SendRaw(PacketSerializer.SerializeTimeLoopSync(new TimeLoopSyncPacket
+                    {
+                        ElapsedSeconds = 0f,
+                        LoopCount = _world.LoopCount + 1,
+                        ForceRestart = true
+                    }));
+                    applied.Add("timeLoopReset=true");
+                }
+                else if (req.TimeLoopElapsed.HasValue)
+                {
+                    SendRaw(PacketSerializer.SerializeTimeLoopSync(new TimeLoopSyncPacket
+                    {
+                        ElapsedSeconds = req.TimeLoopElapsed.Value,
+                        LoopCount = _world.LoopCount,
+                        ForceRestart = false
+                    }));
+                    applied.Add($"timeLoopElapsed={req.TimeLoopElapsed.Value:F1}");
+                }
             }
 
             if (req.SendAid == true)
@@ -1118,6 +1141,10 @@ namespace OWDirectMP.TestBot
             else if (cmd.Contains("spawn") || cmd.Contains("revive") || cmd.Contains("اسپاون") || cmd.Contains("زند"))
             {
                 ApplyAgentAction(new AgentActionRequest { SpawnFriend = true, Chat = "Triggering Spawn Friend!" });
+            }
+            else if (cmd.Contains("supernova") || cmd.Contains("reset loop") || cmd.Contains("ابرنواختر") || cmd.Contains("ریست لوپ") || cmd.Contains("لوپ"))
+            {
+                ApplyAgentAction(new AgentActionRequest { TimeLoopReset = true, Chat = "Supernova detected! Resetting time loop." });
             }
         }
 

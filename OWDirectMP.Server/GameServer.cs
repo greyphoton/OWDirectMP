@@ -91,7 +91,7 @@ public sealed class GameServer
         return true;
     }
 
-    public (float Elapsed, int LoopCount) GetLoopState()
+    public (float Elapsed, int LoopCount, bool RolledOver) GetLoopState()
     {
         bool rolledOver;
         float elapsed;
@@ -104,7 +104,7 @@ public sealed class GameServer
         }
         if (rolledOver)
             ClearTransientLoopState();
-        return (elapsed, loopCount);
+        return (elapsed, loopCount, rolledOver);
     }
 
     public void ResetLoop(bool broadcast)
@@ -251,7 +251,7 @@ public sealed class GameServer
                     }
 
                     session.MarkJoined(uniqueName);
-                    (float elapsed, int loopCount) = GetLoopState();
+                    (float elapsed, int loopCount, _) = GetLoopState();
 
                     session.EnqueueSend(PacketSerializer.SerializeJoinResponse(new JoinResponsePacket
                     {
@@ -590,8 +590,21 @@ public sealed class GameServer
             // 2. Advance and periodically broadcast loop time if players are connected
             if (_sessions.Values.Any(s => s.IsJoined))
             {
-                (float elapsed, int loopCount) = GetLoopState();
-                if (sw.Elapsed.TotalSeconds - lastSyncBroadcast >= 2.0)
+                (float elapsed, int loopCount, bool rolledOver) = GetLoopState();
+                if (rolledOver)
+                {
+                    lastSyncBroadcast = sw.Elapsed.TotalSeconds;
+                    foreach (var s in _sessions.Values)
+                        s.SetDead(false);
+                    BroadcastToAll(PacketSerializer.SerializeTimeLoopSync(new TimeLoopSyncPacket
+                    {
+                        ElapsedSeconds = 0f,
+                        LoopCount = loopCount,
+                        ForceRestart = true
+                    }), excludePlayerId: null);
+                    Log($"Supernova natural loop rollover -> Loop #{loopCount}");
+                }
+                else if (sw.Elapsed.TotalSeconds - lastSyncBroadcast >= 2.0)
                 {
                     lastSyncBroadcast = sw.Elapsed.TotalSeconds;
                     BroadcastToAll(PacketSerializer.SerializeTimeLoopSync(new TimeLoopSyncPacket

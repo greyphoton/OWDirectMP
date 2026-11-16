@@ -175,7 +175,7 @@ public static class Program
 
                 case "loop":
                 {
-                    var (elapsed, count) = server.GetLoopState();
+                    var (elapsed, count, _) = server.GetLoopState();
                     float rem = Math.Max(0f, ProtocolConstants.LoopDurationSeconds - elapsed);
                     Console.WriteLine($"Loop #{count}: elapsed={elapsed:0.1}s, remaining={rem:0.1}s");
                     break;
