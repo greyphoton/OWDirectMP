@@ -21,14 +21,16 @@ namespace OWDirectMP.Mod
         private readonly Func<string> _getSceneJson;
         private readonly Func<string> _getHealthJson;
         private readonly Func<uint, string>? _spectateFn;
+        private readonly Func<Camera?>? _getCameraFn;
         private readonly Action<string> _log;
         private bool _started;
 
-        public ModDebugBridge(int port, Func<string> getHealthJson, Func<string> getSceneJson, Action<string> log, Func<uint, string>? spectateFn = null)
+        public ModDebugBridge(int port, Func<string> getHealthJson, Func<string> getSceneJson, Action<string> log, Func<uint, string>? spectateFn = null, Func<Camera?>? getCameraFn = null)
         {
             _getHealthJson = getHealthJson;
             _getSceneJson = getSceneJson;
             _spectateFn = spectateFn;
+            _getCameraFn = getCameraFn;
             _log = log;
             _listener.Prefixes.Add($"http://127.0.0.1:{port}/");
         }
@@ -129,7 +131,7 @@ namespace OWDirectMP.Mod
 
                     string resultJson = await RunOnMainThreadAsync(() =>
                     {
-                        Camera? cam = Locator.GetActiveCamera()?.mainCamera ?? Camera.main;
+                        Camera? cam = _getCameraFn?.Invoke() ?? Locator.GetActiveCamera()?.mainCamera ?? Camera.main;
                         if (cam == null)
                             return "{\"ok\":false,\"error\":\"No active camera\"}";
 
