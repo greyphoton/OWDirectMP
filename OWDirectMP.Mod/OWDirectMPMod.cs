@@ -82,7 +82,7 @@ namespace OWDirectMP.Mod
 
             if (Environment.GetEnvironmentVariable("OWDIRECTMP_DEBUG_BRIDGE") == "1")
             {
-                _debugBridge = new ModDebugBridge(18080, BuildDebugHealthJson, BuildDebugSceneJson, LogInfo, DebugSpectatePlayer, GetDebugRenderCamera);
+                _debugBridge = new ModDebugBridge(18080, BuildDebugHealthJson, BuildDebugSceneJson, LogInfo, DebugSpectatePlayer, GetDebugRenderCamera, DebugWarpLocalPlayer);
                 _debugBridge.Start();
             }
         }
@@ -1967,6 +1967,26 @@ namespace OWDirectMP.Mod
             if (SharedWorldManager.IsLocalSpectating && _spectatorCamera != null)
                 return _spectatorCamera;
             return Locator.GetActiveCamera()?.mainCamera ?? Camera.main;
+        }
+
+        private string DebugWarpLocalPlayer(int refBodyId, float x, float y, float z)
+        {
+            OWRigidbody? body = Locator.GetPlayerBody();
+            if (body == null)
+                return "{\"ok\":false,\"error\":\"No player body\"}";
+
+            if (!AstroSyncHelper.TryToWorld(refBodyId, new Vector3(x, y, z), Quaternion.identity, out Vector3 worldPos, out _))
+                return $"{{\"ok\":false,\"error\":\"TryToWorld failed for refBodyId={refBodyId}\"}}";
+
+            SharedWorldManager.SetWarpInvincible(4.0f);
+            AstroObject? refAstro = AstroSyncHelper.ResolveReference(refBodyId);
+            Vector3 worldVel = refAstro != null
+                ? AstroSyncHelper.ToWorldVelocityAtPoint(refAstro, Vector3.zero, worldPos)
+                : Vector3.zero;
+            body.SetPosition(worldPos);
+            body.SetVelocity(worldVel);
+            Physics.SyncTransforms();
+            return $"{{\"ok\":true,\"refBodyId\":{refBodyId}}}";
         }
 
         private string DebugSpectatePlayer(uint playerId)

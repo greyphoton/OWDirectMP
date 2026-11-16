@@ -22,15 +22,17 @@ namespace OWDirectMP.Mod
         private readonly Func<string> _getHealthJson;
         private readonly Func<uint, string>? _spectateFn;
         private readonly Func<Camera?>? _getCameraFn;
+        private readonly Func<int, float, float, float, string>? _warpFn;
         private readonly Action<string> _log;
         private bool _started;
 
-        public ModDebugBridge(int port, Func<string> getHealthJson, Func<string> getSceneJson, Action<string> log, Func<uint, string>? spectateFn = null, Func<Camera?>? getCameraFn = null)
+        public ModDebugBridge(int port, Func<string> getHealthJson, Func<string> getSceneJson, Action<string> log, Func<uint, string>? spectateFn = null, Func<Camera?>? getCameraFn = null, Func<int, float, float, float, string>? warpFn = null)
         {
             _getHealthJson = getHealthJson;
             _getSceneJson = getSceneJson;
             _spectateFn = spectateFn;
             _getCameraFn = getCameraFn;
+            _warpFn = warpFn;
             _log = log;
             _listener.Prefixes.Add($"http://127.0.0.1:{port}/");
         }
@@ -115,6 +117,19 @@ namespace OWDirectMP.Mod
                     uint pid = 0;
                     uint.TryParse(ctx.Request.QueryString["playerId"], out pid);
                     string json = await RunOnMainThreadAsync(() => _spectateFn(pid), ct).ConfigureAwait(false);
+                    await WriteJsonAsync(ctx.Response, 200, json).ConfigureAwait(false);
+                    return;
+                }
+
+                if (path == "/warp" && _warpFn != null)
+                {
+                    int refBodyId = 5;
+                    float x = 0f, y = 190f, z = 0f;
+                    int.TryParse(ctx.Request.QueryString["refBodyId"], out refBodyId);
+                    float.TryParse(ctx.Request.QueryString["x"], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out x);
+                    float.TryParse(ctx.Request.QueryString["y"], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out y);
+                    float.TryParse(ctx.Request.QueryString["z"], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out z);
+                    string json = await RunOnMainThreadAsync(() => _warpFn(refBodyId, x, y, z), ct).ConfigureAwait(false);
                     await WriteJsonAsync(ctx.Response, 200, json).ConfigureAwait(false);
                     return;
                 }
