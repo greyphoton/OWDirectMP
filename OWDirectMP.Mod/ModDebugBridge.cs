@@ -20,13 +20,15 @@ namespace OWDirectMP.Mod
         private readonly ConcurrentQueue<Action> _mainThreadQueue = new ConcurrentQueue<Action>();
         private readonly Func<string> _getSceneJson;
         private readonly Func<string> _getHealthJson;
+        private readonly Func<uint, string>? _spectateFn;
         private readonly Action<string> _log;
         private bool _started;
 
-        public ModDebugBridge(int port, Func<string> getHealthJson, Func<string> getSceneJson, Action<string> log)
+        public ModDebugBridge(int port, Func<string> getHealthJson, Func<string> getSceneJson, Action<string> log, Func<uint, string>? spectateFn = null)
         {
             _getHealthJson = getHealthJson;
             _getSceneJson = getSceneJson;
+            _spectateFn = spectateFn;
             _log = log;
             _listener.Prefixes.Add($"http://127.0.0.1:{port}/");
         }
@@ -91,6 +93,26 @@ namespace OWDirectMP.Mod
                 if (path == "/scene")
                 {
                     string json = await RunOnMainThreadAsync(_getSceneJson, ct).ConfigureAwait(false);
+                    await WriteJsonAsync(ctx.Response, 200, json).ConfigureAwait(false);
+                    return;
+                }
+
+                if (path == "/resume")
+                {
+                    string json = await RunOnMainThreadAsync(() =>
+                    {
+                        LoadManager.LoadScene(OWScene.SolarSystem, LoadManager.FadeType.ToBlack, 0.5f, true);
+                        return "{\"ok\":true,\"action\":\"LoadScene(SolarSystem)\"}";
+                    }, ct).ConfigureAwait(false);
+                    await WriteJsonAsync(ctx.Response, 200, json).ConfigureAwait(false);
+                    return;
+                }
+
+                if (path == "/spectate" && _spectateFn != null)
+                {
+                    uint pid = 0;
+                    uint.TryParse(ctx.Request.QueryString["playerId"], out pid);
+                    string json = await RunOnMainThreadAsync(() => _spectateFn(pid), ct).ConfigureAwait(false);
                     await WriteJsonAsync(ctx.Response, 200, json).ConfigureAwait(false);
                     return;
                 }

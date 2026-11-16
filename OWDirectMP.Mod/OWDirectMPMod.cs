@@ -82,7 +82,7 @@ namespace OWDirectMP.Mod
 
             if (Environment.GetEnvironmentVariable("OWDIRECTMP_DEBUG_BRIDGE") == "1")
             {
-                _debugBridge = new ModDebugBridge(18080, BuildDebugHealthJson, BuildDebugSceneJson, LogInfo);
+                _debugBridge = new ModDebugBridge(18080, BuildDebugHealthJson, BuildDebugSceneJson, LogInfo, DebugSpectatePlayer);
                 _debugBridge.Start();
             }
         }
@@ -1959,6 +1959,20 @@ namespace OWDirectMP.Mod
             bool connected = _netClient != null && _netClient.IsConnected;
             uint localId = _netClient != null ? _netClient.LocalPlayerId : 0;
             return $"{{\"ok\":true,\"scene\":\"{sceneName}\",\"connected\":{(connected ? "true" : "false")},\"localPlayerId\":{localId},\"proxyCount\":{_proxies.Count}}}";
+        }
+
+        private string DebugSpectatePlayer(uint playerId)
+        {
+            if (playerId == 0)
+            {
+                ExitSpectatorMode();
+                return "{\"ok\":true,\"spectating\":0}";
+            }
+            _spectatingPlayerId = playerId;
+            if (!SharedWorldManager.IsLocalSpectating)
+                EnterSpectatorMode();
+            _spectatingPlayerId = playerId;
+            return $"{{\"ok\":true,\"spectating\":{_spectatingPlayerId}}}";
         }
 
         private string BuildDebugSceneJson()
