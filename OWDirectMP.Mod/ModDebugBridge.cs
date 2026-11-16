@@ -1,0 +1,196 @@
+using System;
+using System.Collections.Concurrent;
+using System.IO;
+using System.Net;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using UnityEngine;
+
+namespace OWDirectMP.Mod
+{
+    /// <summary>
+    /// Optional local HTTP debug & screenshot bridge for automated Unity-client verification.
+    /// Enabled only when OWDIRECTMP_DEBUG_BRIDGE=1 is set in the environment.
+    /// </summary>
+    internal sealed class ModDebugBridge : IDisposable
+    {
+        private readonly HttpListener _listener = new HttpListener();
+        private readonly CancellationTokenSource _cts = new CancellationTokenSource();
+        private readonly ConcurrentQueue<Action> _mainThreadQueue = new ConcurrentQueue<Action>();
+        private readonly Func<string> _getSceneJson;
+        private readonly Func<string> _getHealthJson;
+        private readonly Action<string> _log;
+        private bool _started;
+
+        public ModDebugBridge(int port, Func<string> getHealthJson, Func<string> getSceneJson, Action<string> log)
+        {
+            _getHealthJson = getHealthJson;
+            _getSceneJson = getSceneJson;
+            _log = log;
+            _listener.Prefixes.Add($"http://127.0.0.1:{port}/");
+        }
+
+        public void Start()
+        {
+            if (_started) return;
+            try
+            {
+                _listener.Start();
+                _started = true;
+                _ = Task.Run(() => AcceptLoopAsync(_cts.Token));
+                _log("[OWDirectMP] ModDebugBridge listening on http://127.0.0.1:18080/ (/health, /scene, /screenshot)");
+            }
+            catch (Exception ex)
+            {
+                _log($"[OWDirectMP] ModDebugBridge failed to start: {ex.Message}");
+            }
+        }
+
+        public void ProcessMainThreadQueue()
+        {
+            while (_mainThreadQueue.TryDequeue(out Action? action))
+            {
+                try { action(); }
+                catch { }
+            }
+        }
+
+        private async Task AcceptLoopAsync(CancellationToken ct)
+        {
+            while (!ct.IsCancellationRequested && _listener.IsListening)
+            {
+                try
+                {
+                    var ctx = await _listener.GetContextAsync().ConfigureAwait(false);
+                    _ = Task.Run(() => HandleRequestAsync(ctx, ct), ct);
+                }
+                catch when (ct.IsCancellationRequested)
+                {
+                    break;
+                }
+                catch
+                {
+                    if (!_listener.IsListening) break;
+                }
+            }
+        }
+
+        private async Task HandleRequestAsync(HttpListenerContext ctx, CancellationToken ct)
+        {
+            try
+            {
+                string path = ctx.Request.Url?.AbsolutePath ?? "/";
+                if (path == "/health")
+                {
+                    string json = await RunOnMainThreadAsync(_getHealthJson, ct).ConfigureAwait(false);
+                    await WriteJsonAsync(ctx.Response, 200, json).ConfigureAwait(false);
+                    return;
+                }
+
+                if (path == "/scene")
+                {
+                    string json = await RunOnMainThreadAsync(_getSceneJson, ct).ConfigureAwait(false);
+                    await WriteJsonAsync(ctx.Response, 200, json).ConfigureAwait(false);
+                    return;
+                }
+
+                if (path == "/screenshot")
+                {
+                    string? targetPath = ctx.Request.QueryString["path"];
+                    if (string.IsNullOrWhiteSpace(targetPath))
+                        targetPath = Path.Combine(Path.GetTempPath(), "owdirectmp_shot.png");
+
+                    string dir = Path.GetDirectoryName(targetPath) ?? Path.GetTempPath();
+                    if (!Directory.Exists(dir))
+                        Directory.CreateDirectory(dir);
+
+                    string resultJson = await RunOnMainThreadAsync(() =>
+                    {
+                        Camera? cam = Camera.main;
+                        if (cam == null)
+                            return "{\"ok\":false,\"error\":\"No Camera.main\"}";
+
+                        int w = Mathf.Max(640, Screen.width);
+                        int h = Mathf.Max(360, Screen.height);
+                        var rt = new RenderTexture(w, h, 24);
+                        var prevTarget = cam.targetTexture;
+                        var prevActive = RenderTexture.active;
+                        try
+                        {
+                            cam.targetTexture = rt;
+                            cam.Render();
+                            RenderTexture.active = rt;
+                            var tex = new Texture2D(w, h, TextureFormat.RGB24, false);
+                            tex.ReadPixels(new Rect(0, 0, w, h), 0, 0);
+                            tex.Apply();
+                            var encodeMethod = HarmonyLib.AccessTools.Method("UnityEngine.ImageConversion:EncodeToPNG", new[] { typeof(Texture2D) });
+                            if (encodeMethod == null)
+                                return "{\"ok\":false,\"error\":\"ImageConversion.EncodeToPNG not found\"}";
+                            byte[]? png = encodeMethod.Invoke(null, new object[] { tex }) as byte[];
+                            if (png == null)
+                                return "{\"ok\":false,\"error\":\"EncodeToPNG returned null\"}";
+                            File.WriteAllBytes(targetPath, png);
+                            UnityEngine.Object.Destroy(tex);
+                        }
+                        finally
+                        {
+                            cam.targetTexture = prevTarget;
+                            RenderTexture.active = prevActive;
+                            UnityEngine.Object.Destroy(rt);
+                        }
+                        return $"{{\"ok\":true,\"path\":\"{EscapeJson(targetPath)}\",\"width\":{w},\"height\":{h}}}";
+                    }, ct).ConfigureAwait(false);
+
+                    await WriteJsonAsync(ctx.Response, 200, resultJson).ConfigureAwait(false);
+                    return;
+                }
+
+                await WriteJsonAsync(ctx.Response, 404, "{\"ok\":false,\"error\":\"Not found\"}").ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                try
+                {
+                    await WriteJsonAsync(ctx.Response, 500, $"{{\"ok\":false,\"error\":\"{EscapeJson(ex.Message)}\"}}").ConfigureAwait(false);
+                }
+                catch { }
+            }
+        }
+
+        private Task<string> RunOnMainThreadAsync(Func<string> fn, CancellationToken ct)
+        {
+            var tcs = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var reg = ct.Register(() => tcs.TrySetCanceled());
+            _mainThreadQueue.Enqueue(() =>
+            {
+                try { tcs.TrySetResult(fn()); }
+                catch (Exception ex) { tcs.TrySetException(ex); }
+            });
+            return tcs.Task;
+        }
+
+        private static async Task WriteJsonAsync(HttpListenerResponse resp, int statusCode, string json)
+        {
+            byte[] bytes = Encoding.UTF8.GetBytes(json);
+            resp.StatusCode = statusCode;
+            resp.ContentType = "application/json; charset=utf-8";
+            resp.ContentLength64 = bytes.Length;
+            await resp.OutputStream.WriteAsync(bytes, 0, bytes.Length).ConfigureAwait(false);
+            resp.OutputStream.Close();
+        }
+
+        private static string EscapeJson(string s)
+        {
+            return (s ?? string.Empty).Replace("\\", "\\\\").Replace("\"", "\\\"");
+        }
+
+        public void Dispose()
+        {
+            try { _cts.Cancel(); } catch { }
+            try { if (_listener.IsListening) _listener.Stop(); } catch { }
+            try { _listener.Close(); } catch { }
+            _cts.Dispose();
+        }
+    }
+}

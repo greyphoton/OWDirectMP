@@ -73,10 +73,21 @@ namespace OWDirectMP.Mod
             Configure(ModHelper.Config);
             LoadManager.OnCompleteSceneLoad += OnSceneLoaded;
 
-            OWScene current = LoadManager.GetCurrentScene();
-            if (IsPlayableScene(current))
-                OnSceneLoaded(OWScene.None, current);
+            if (OWScene.None != LoadManager.GetCurrentScene())
+            {
+                OWScene current = LoadManager.GetCurrentScene();
+                if (IsPlayableScene(current))
+                    OnSceneLoaded(OWScene.None, current);
+            }
+
+            if (Environment.GetEnvironmentVariable("OWDIRECTMP_DEBUG_BRIDGE") == "1")
+            {
+                _debugBridge = new ModDebugBridge(18080, BuildDebugHealthJson, BuildDebugSceneJson, LogInfo);
+                _debugBridge.Start();
+            }
         }
+
+        private ModDebugBridge? _debugBridge;
 
         public override void Configure(IModConfig config)
         {
@@ -1066,6 +1077,7 @@ namespace OWDirectMP.Mod
 
         private void Update()
         {
+            _debugBridge?.ProcessMainThreadQueue();
             if (!Application.runInBackground)
                 Application.runInBackground = true;
 
@@ -1935,8 +1947,68 @@ namespace OWDirectMP.Mod
             ClearAllProxies();
             SharedWorldManager.ClearCaches();
             ModelTemplateCache.Clear();
+            _debugBridge?.Dispose();
+            _debugBridge = null;
             _netClient.Dispose();
             DestroyUI();
+        }
+
+        private string BuildDebugHealthJson()
+        {
+            string sceneName = LoadManager.GetCurrentScene().ToString();
+            bool connected = _netClient != null && _netClient.IsConnected;
+            uint localId = _netClient != null ? _netClient.LocalPlayerId : 0;
+            return $"{{\"ok\":true,\"scene\":\"{sceneName}\",\"connected\":{(connected ? "true" : "false")},\"localPlayerId\":{localId},\"proxyCount\":{_proxies.Count}}}";
+        }
+
+        private string BuildDebugSceneJson()
+        {
+            var sb = new System.Text.StringBuilder();
+            string sceneName = LoadManager.GetCurrentScene().ToString();
+            bool connected = _netClient != null && _netClient.IsConnected;
+            uint localId = _netClient != null ? _netClient.LocalPlayerId : 0;
+            var playerTf = Locator.GetPlayerTransform();
+            Vector3 localPos = playerTf != null ? playerTf.position : Vector3.zero;
+            sb.Append("{\"ok\":true,\"scene\":\"").Append(sceneName).Append("\",");
+            sb.Append("\"connected\":").Append(connected ? "true" : "false").Append(",");
+            sb.Append("\"localPlayerId\":").Append(localId).Append(",");
+            sb.Append("\"inShip\":").Append(PlayerState.IsInsideShip() ? "true" : "false").Append(",");
+            sb.Append("\"inDreamWorld\":").Append(PlayerState.InDreamWorld() ? "true" : "false").Append(",");
+            sb.Append("\"wearingSuit\":").Append(PlayerState.IsWearingSuit() ? "true" : "false").Append(",");
+            sb.Append("\"proxies\":[");
+            bool first = true;
+            foreach (var p in _proxies.Values)
+            {
+                if (!first) sb.Append(',');
+                first = false;
+                bool hasPos = p.TryGetPlayerWorldLocation(out Vector3 pPos, out _, out int refId);
+                float dist = hasPos && playerTf != null ? Vector3.Distance(localPos, pPos) : -1f;
+                int totalRenderers = 0;
+                int enabledRenderers = 0;
+                bool active = p.PlayerTransform != null && p.PlayerTransform.gameObject.activeInHierarchy;
+                if (p.PlayerTransform != null)
+                {
+                    var rends = p.PlayerTransform.GetComponentsInChildren<Renderer>(true);
+                    totalRenderers = rends.Length;
+                    for (int i = 0; i < rends.Length; i++)
+                        if (rends[i] != null && rends[i].enabled) enabledRenderers++;
+                }
+                sb.Append("{\"playerId\":").Append(p.PlayerId)
+                  .Append(",\"name\":\"").Append((p.PlayerName ?? "").Replace("\"", "\\\"")).Append("\"")
+                  .Append(",\"active\":").Append(active ? "true" : "false")
+                  .Append(",\"refBodyId\":").Append(refId)
+                  .Append(",\"distance\":").Append(dist.ToString("F2", System.Globalization.CultureInfo.InvariantCulture))
+                  .Append(",\"inShip\":").Append(p.IsInShip ? "true" : "false")
+                  .Append(",\"inDreamWorld\":").Append(p.IsInDreamWorld ? "true" : "false")
+                  .Append(",\"flashlightOn\":").Append(p.FlashlightOn ? "true" : "false")
+                  .Append(",\"lanternLit\":").Append(p.LanternLit ? "true" : "false")
+                  .Append(",\"lanternFocused\":").Append(p.LanternFocused ? "true" : "false")
+                  .Append(",\"renderers\":").Append(totalRenderers)
+                  .Append(",\"enabledRenderers\":").Append(enabledRenderers)
+                  .Append('}');
+            }
+            sb.Append("]}");
+            return sb.ToString();
         }
     }
 }
