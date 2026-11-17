@@ -4,7 +4,7 @@
   "author": "OWDirectMP",
   "name": "OWDirectMP",
   "uniqueName": "OWDirectMP.DirectMP",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "owmlVersion": "2.9.0",
   "dependencies": []
 }
