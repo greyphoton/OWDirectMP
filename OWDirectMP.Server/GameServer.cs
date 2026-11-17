@@ -20,6 +20,8 @@ public sealed class GameServer
     private readonly Dictionary<string, ItemSocketSyncPacket> _itemSockets = new(StringComparer.Ordinal);
     private readonly object _loopLock = new();
     private readonly object _worldLock = new();
+    private readonly ReadyBarrierCoordinator _readyBarrier;
+    private readonly AuthorityLeaseManager _authorityManager;
 
     private uint _nextPlayerId = 1;
     private double _loopElapsedSeconds;
@@ -31,6 +33,8 @@ public sealed class GameServer
     {
         _port = port;
         _listener = new TcpListener(IPAddress.Any, port);
+        _readyBarrier = new ReadyBarrierCoordinator(() => _sessions.Values, BroadcastToAll, Log);
+        _authorityManager = new AuthorityLeaseManager(() => _sessions.Values, BroadcastToAll, Log);
     }
 
     public async Task RunAsync(CancellationToken ct)
@@ -126,6 +130,8 @@ public sealed class GameServer
         ClearTransientLoopState();
         foreach (var s in _sessions.Values)
             s.SetDead(false);
+
+        _readyBarrier.OnLoopReset();
 
         if (broadcast)
         {
@@ -250,7 +256,7 @@ public sealed class GameServer
                         Log($"First player '{uniqueName}' joined empty server -> reset loop to Loop #{_loopCount} (00:00)");
                     }
 
-                    session.MarkJoined(uniqueName);
+                    session.MarkJoined(uniqueName, joinReq.IsHeadlessBot, joinReq.WorldHash);
                     (float elapsed, int loopCount, _) = GetLoopState();
 
                     session.EnqueueSend(PacketSerializer.SerializeJoinResponse(new JoinResponsePacket
@@ -304,6 +310,9 @@ public sealed class GameServer
                         PlayerId = session.PlayerId,
                         PlayerName = session.PlayerName
                     }), excludePlayerId: session.PlayerId);
+
+                    _authorityManager.UpdateAuthorities();
+                    _authorityManager.SendCurrentAuthoritiesTo(session);
 
                     Log($"Player #{session.PlayerId} '{session.PlayerName}' joined from {session.RemoteEndPoint} (v{joinReq.ModVersion}) [facts={snapshot.RevealedFacts.Count}, objs={snapshot.ObjectStates.Count}]");
                     continue;
@@ -546,6 +555,75 @@ public sealed class GameServer
                         await RemoveSessionAsync(session, disconnectReason);
                         return;
                     }
+
+                    case PacketType.ReadyState:
+                    {
+                        var ready = PacketSerializer.DeserializeReadyState(pkt.Payload);
+                        ready.PlayerId = session.PlayerId;
+                        _readyBarrier.UpdatePlayerReady(session, ready.IsReady, ready.SceneName);
+                        BroadcastToAll(PacketSerializer.SerializeReadyState(ready), excludePlayerId: session.PlayerId);
+                        break;
+                    }
+
+                    case PacketType.TimeScaleSync:
+                    {
+                        var timeScale = PacketSerializer.DeserializeTimeScaleSync(pkt.Payload);
+                        BroadcastToAll(PacketSerializer.SerializeTimeScaleSync(timeScale), excludePlayerId: session.PlayerId);
+                        break;
+                    }
+
+                    case PacketType.WorldHashCheck:
+                    {
+                        var hashCheck = PacketSerializer.DeserializeWorldHashCheck(pkt.Payload);
+                        session.EnqueueSend(PacketSerializer.SerializeWorldHashCheck(new WorldHashCheckPacket
+                        {
+                            Matches = true,
+                            ServerHash = hashCheck.ServerHash
+                        }));
+                        break;
+                    }
+
+                    case PacketType.AuthorityLease:
+                    {
+                        var lease = PacketSerializer.DeserializeAuthorityLease(pkt.Payload);
+                        if (lease.AuthorityPlayerId == session.PlayerId)
+                        {
+                            _authorityManager.SetDomainAuthority(lease.DomainType, lease.TargetId, lease.AuthorityPlayerId);
+                        }
+                        break;
+                    }
+
+                    case PacketType.ItemCarryState:
+                    {
+                        var itemCarry = PacketSerializer.DeserializeItemCarryState(pkt.Payload);
+                        itemCarry.CarrierPlayerId = session.PlayerId;
+                        BroadcastToAll(PacketSerializer.SerializeItemCarryState(itemCarry), excludePlayerId: session.PlayerId);
+                        break;
+                    }
+
+                    case PacketType.ShipDamageState:
+                    {
+                        var shipDamage = PacketSerializer.DeserializeShipDamageState(pkt.Payload);
+                        shipDamage.PlayerId = session.PlayerId;
+                        BroadcastToAll(PacketSerializer.SerializeShipDamageState(shipDamage), excludePlayerId: session.PlayerId);
+                        break;
+                    }
+
+                    case PacketType.HazardEvent:
+                    {
+                        var hazard = PacketSerializer.DeserializeHazardEvent(pkt.Payload);
+                        hazard.SourcePlayerId = session.PlayerId;
+                        BroadcastToAll(PacketSerializer.SerializeHazardEvent(hazard), excludePlayerId: session.PlayerId);
+                        break;
+                    }
+
+                    case PacketType.QuantumState:
+                    {
+                        var quantum = PacketSerializer.DeserializeQuantumState(pkt.Payload);
+                        quantum.ObserverPlayerId = session.PlayerId;
+                        BroadcastToAll(PacketSerializer.SerializeQuantumState(quantum), excludePlayerId: session.PlayerId);
+                        break;
+                    }
                 }
             }
         }
@@ -631,6 +709,12 @@ public sealed class GameServer
         DateTime now = DateTime.UtcNow;
         if (_sessions.Values.Any(s => s.IsJoined))
         {
+            if (_readyBarrier.IsLoopPaused)
+            {
+                _lastTickUtc = now;
+                return false;
+            }
+
             double dt = (now - _lastTickUtc).TotalSeconds;
             if (dt > 0)
             {
@@ -714,6 +798,8 @@ public sealed class GameServer
                 PlayerId = session.PlayerId,
                 Reason = reason
             }), excludePlayerId: session.PlayerId);
+            _authorityManager.UpdateAuthorities();
+            _readyBarrier.CheckParticipantLeft();
             CheckAllPlayersDeadAndReset();
         }
 

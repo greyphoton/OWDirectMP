@@ -704,7 +704,9 @@ namespace OWDirectMP.TestBot
                 Position = sentPos,
                 Rotation = sentRot,
                 Velocity = sentVel,
-                Flags = sentFlags
+                Flags = sentFlags,
+                CameraPitch = 0f,
+                AngularVelocity = new NetVec3(0f, 0f, 0f)
             }));
 
             if (sendProbe)

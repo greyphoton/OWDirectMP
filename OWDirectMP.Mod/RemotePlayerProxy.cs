@@ -103,6 +103,8 @@ namespace OWDirectMP.Mod
         private Quaternion _playerTargetRot = Quaternion.identity;
         private Vector3 _playerTargetVel;
         private Vector3 _playerSmoothVel;
+        private float _playerCameraPitch;
+        private Vector3 _playerAngularVel;
         private float _lastPlayerPacketTime = -100f;
         private PlayerStateFlags _playerFlags;
         private Vector3 _smoothedAnimLocalVel;
@@ -423,6 +425,8 @@ namespace OWDirectMP.Mod
             _playerTargetPos = pos;
             _playerTargetRot = rot;
             _playerTargetVel = new Vector3(pkt.Velocity.X, pkt.Velocity.Y, pkt.Velocity.Z);
+            _playerCameraPitch = pkt.CameraPitch;
+            _playerAngularVel = new Vector3(pkt.AngularVelocity.X, pkt.AngularVelocity.Y, pkt.AngularVelocity.Z);
             _lastPlayerPacketTime = Time.unscaledTime;
             _playerFlags = pkt.Flags;
             UpdateMountedShipState();
@@ -899,16 +903,23 @@ namespace OWDirectMP.Mod
                     ClearMountedRaft();
                     float age = Mathf.Clamp(Time.unscaledTime - _lastPlayerPacketTime, 0f, 0.12f) * ts;
                     Vector3 predictedPos = _playerTargetPos + _playerTargetVel * age;
+                    Quaternion predictedRot = _playerTargetRot;
+                    if (_playerAngularVel.sqrMagnitude > 0.0001f && _playerAngularVel.sqrMagnitude < 2500f)
+                    {
+                        float angleDeg = _playerAngularVel.magnitude * Mathf.Rad2Deg * age;
+                        predictedRot = Quaternion.AngleAxis(angleDeg, _playerAngularVel.normalized) * _playerTargetRot;
+                    }
+
                     if ((_playerCurrPos - predictedPos).sqrMagnitude > 2500f)
                     {
                         _playerCurrPos = predictedPos;
-                        _playerCurrRot = _playerTargetRot;
+                        _playerCurrRot = predictedRot;
                         _playerSmoothVel = Vector3.zero;
                     }
                     else if (dt > 0f)
                     {
                         _playerCurrPos = Vector3.SmoothDamp(_playerCurrPos, predictedPos, ref _playerSmoothVel, 0.055f, Mathf.Infinity, dt);
-                        _playerCurrRot = Quaternion.Slerp(_playerCurrRot, _playerTargetRot, rotT);
+                        _playerCurrRot = Quaternion.Slerp(_playerCurrRot, predictedRot, rotT);
                     }
 
                     hasWorldPose = AstroSyncHelper.TryToWorld(_playerRefBodyId, _playerCurrPos, _playerCurrRot, out worldPos, out worldRot);
@@ -1098,6 +1109,8 @@ namespace OWDirectMP.Mod
 
                 if (cam != null && !_spectatorHideHead)
                     Billboard(_playerNameTagTransform, cam.transform);
+
+                ApplyCameraPitchToHead();
             }
 
             if (_shipRoot != null && _shipRoot.activeSelf && _hasShipState &&
@@ -1106,6 +1119,29 @@ namespace OWDirectMP.Mod
                 _shipRoot.transform.SetPositionAndRotation(lateShipPos, lateShipRot);
                 if (cam != null)
                     Billboard(_shipNameTagTransform, cam.transform);
+            }
+        }
+
+        private void ApplyCameraPitchToHead()
+        {
+            float pitch = Mathf.Clamp(_playerCameraPitch, -85f, 85f);
+            if (_playerAnimator != null && _playerAnimator.isHuman)
+            {
+                var headBone = _playerAnimator.GetBoneTransform(HumanBodyBones.Head);
+                if (headBone != null)
+                {
+                    headBone.localRotation = Quaternion.Euler(pitch, 0f, 0f);
+                    return;
+                }
+            }
+
+            // Fallback for visual nodes tagged with HeadTag or fallback model head
+            foreach (var r in _headRenderers)
+            {
+                if (r != null && r.transform != null)
+                {
+                    r.transform.localRotation = Quaternion.Euler(pitch, 0f, 0f);
+                }
             }
         }
 

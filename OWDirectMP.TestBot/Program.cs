@@ -34,7 +34,9 @@ namespace OWDirectMP.TestBot
             {
                 ProtocolVersion = ProtocolConstants.ProtocolVersion,
                 ModVersion = ProtocolConstants.ModVersion,
-                PlayerName = name
+                PlayerName = name,
+                IsHeadlessBot = true,
+                WorldHash = string.Empty
             });
             await stream.WriteAsync(joinBytes, 0, joinBytes.Length, cts.Token);
 

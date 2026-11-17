@@ -98,6 +98,8 @@ namespace OWDirectMP.Shared
         public ushort ProtocolVersion { get; set; } = ProtocolConstants.ProtocolVersion;
         public string ModVersion { get; set; } = ProtocolConstants.ModVersion;
         public string PlayerName { get; set; } = "Hatchling";
+        public bool IsHeadlessBot { get; set; }
+        public string WorldHash { get; set; } = string.Empty;
     }
 
     public sealed class JoinResponsePacket
@@ -130,6 +132,8 @@ namespace OWDirectMP.Shared
         public NetQuat Rotation { get; set; } = NetQuat.Identity;
         public NetVec3 Velocity { get; set; }
         public PlayerStateFlags Flags { get; set; }
+        public float CameraPitch { get; set; }
+        public NetVec3 AngularVelocity { get; set; }
     }
 
     public sealed class ShipStatePacket
@@ -140,6 +144,7 @@ namespace OWDirectMP.Shared
         public NetQuat Rotation { get; set; } = NetQuat.Identity;
         public NetVec3 Velocity { get; set; }
         public bool ThrustersActive { get; set; }
+        public NetVec3 AngularVelocity { get; set; }
     }
 
     public sealed class TimeLoopSyncPacket
@@ -188,6 +193,7 @@ namespace OWDirectMP.Shared
         public NetVec3 Position { get; set; }
         public NetQuat Rotation { get; set; } = NetQuat.Identity;
         public NetVec3 Velocity { get; set; }
+        public NetVec3 AngularVelocity { get; set; }
     }
 
     public sealed class ItemSocketSyncPacket
@@ -243,5 +249,78 @@ namespace OWDirectMP.Shared
         public float LanternFocus { get; set; }
         public bool LanternConcealed { get; set; }
         public bool GrabbingTarget { get; set; }
+    }
+
+    public sealed class ReadyStatePacket
+    {
+        public uint PlayerId { get; set; }
+        public bool IsReady { get; set; }
+        public string SceneName { get; set; } = string.Empty;
+    }
+
+    public sealed class TimeScaleSyncPacket
+    {
+        public float TargetTimeScale { get; set; } = 1.0f;
+        public float DurationSeconds { get; set; }
+    }
+
+    public sealed class WorldHashCheckPacket
+    {
+        public bool Matches { get; set; }
+        public string ServerHash { get; set; } = string.Empty;
+    }
+
+    public sealed class AuthorityLeasePacket
+    {
+        public uint AuthorityPlayerId { get; set; }
+        public byte DomainType { get; set; }
+        public string TargetId { get; set; } = string.Empty;
+    }
+
+    public enum ItemCarryMode : byte
+    {
+        Dropped = 0,
+        Carried = 1,
+        Socketed = 2
+    }
+
+    public sealed class ItemCarryStatePacket
+    {
+        public string ItemId { get; set; } = string.Empty;
+        public uint CarrierPlayerId { get; set; }
+        public ItemCarryMode CarryMode { get; set; }
+        public int RefBodyId { get; set; } = -1;
+        public NetVec3 LocalPosition { get; set; }
+        public NetQuat LocalRotation { get; set; } = NetQuat.Identity;
+        public string SocketPath { get; set; } = string.Empty;
+    }
+
+    public sealed class ShipDamageStatePacket
+    {
+        public uint PlayerId { get; set; }
+        public string ComponentPath { get; set; } = string.Empty;
+        public float DamageFraction { get; set; }
+        public bool IsDestroyed { get; set; }
+        public byte DamageType { get; set; }
+    }
+
+    public sealed class HazardEventPacket
+    {
+        public uint SourcePlayerId { get; set; }
+        public byte HazardType { get; set; }
+        public string HazardId { get; set; } = string.Empty;
+        public int StateValue { get; set; }
+        public NetVec3 Position { get; set; }
+        public NetVec3 Velocity { get; set; }
+    }
+
+    public sealed class QuantumStatePacket
+    {
+        public string QuantumId { get; set; } = string.Empty;
+        public int CurrentLocationIndex { get; set; }
+        public bool IsObserved { get; set; }
+        public uint ObserverPlayerId { get; set; }
+        public NetVec3 Position { get; set; }
+        public NetQuat Rotation { get; set; } = NetQuat.Identity;
     }
 }

@@ -27,7 +27,15 @@ namespace OWDirectMP.Mod
         RaftSync,
         ItemSocketSync,
         PassengerSync,
-        GhostSync
+        GhostSync,
+        ReadyState,
+        TimeScaleSync,
+        WorldHashCheck,
+        AuthorityLease,
+        ItemCarryState,
+        ShipDamageState,
+        HazardEvent,
+        QuantumState
     }
 
     public sealed class NetEvent
@@ -166,7 +174,9 @@ namespace OWDirectMP.Mod
                 {
                     ProtocolVersion = ProtocolConstants.ProtocolVersion,
                     ModVersion = ProtocolConstants.ModVersion,
-                    PlayerName = playerName
+                    PlayerName = playerName,
+                    IsHeadlessBot = false,
+                    WorldHash = string.Empty
                 }));
 
                 while (_running && _stream != null)
@@ -378,6 +388,70 @@ namespace OWDirectMP.Mod
                     {
                         Type = NetEventType.GhostSync,
                         Payload = PacketSerializer.DeserializeGhostSync(frame.Payload)
+                    });
+                    break;
+
+                case PacketType.ReadyState:
+                    _incoming.Enqueue(new NetEvent
+                    {
+                        Type = NetEventType.ReadyState,
+                        Payload = PacketSerializer.DeserializeReadyState(frame.Payload)
+                    });
+                    break;
+
+                case PacketType.TimeScaleSync:
+                    _incoming.Enqueue(new NetEvent
+                    {
+                        Type = NetEventType.TimeScaleSync,
+                        Payload = PacketSerializer.DeserializeTimeScaleSync(frame.Payload)
+                    });
+                    break;
+
+                case PacketType.WorldHashCheck:
+                    _incoming.Enqueue(new NetEvent
+                    {
+                        Type = NetEventType.WorldHashCheck,
+                        Payload = PacketSerializer.DeserializeWorldHashCheck(frame.Payload)
+                    });
+                    break;
+
+                case PacketType.AuthorityLease:
+                    _incoming.Enqueue(new NetEvent
+                    {
+                        Type = NetEventType.AuthorityLease,
+                        Payload = PacketSerializer.DeserializeAuthorityLease(frame.Payload)
+                    });
+                    break;
+
+                case PacketType.ItemCarryState:
+                    _incoming.Enqueue(new NetEvent
+                    {
+                        Type = NetEventType.ItemCarryState,
+                        Payload = PacketSerializer.DeserializeItemCarryState(frame.Payload)
+                    });
+                    break;
+
+                case PacketType.ShipDamageState:
+                    _incoming.Enqueue(new NetEvent
+                    {
+                        Type = NetEventType.ShipDamageState,
+                        Payload = PacketSerializer.DeserializeShipDamageState(frame.Payload)
+                    });
+                    break;
+
+                case PacketType.HazardEvent:
+                    _incoming.Enqueue(new NetEvent
+                    {
+                        Type = NetEventType.HazardEvent,
+                        Payload = PacketSerializer.DeserializeHazardEvent(frame.Payload)
+                    });
+                    break;
+
+                case PacketType.QuantumState:
+                    _incoming.Enqueue(new NetEvent
+                    {
+                        Type = NetEventType.QuantumState,
+                        Payload = PacketSerializer.DeserializeQuantumState(frame.Payload)
                     });
                     break;
 

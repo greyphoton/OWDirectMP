@@ -2,8 +2,8 @@ namespace OWDirectMP.Shared
 {
     public static class ProtocolConstants
     {
-        public const string ModVersion = "1.3.0";
-        public const ushort ProtocolVersion = 3;
+        public const string ModVersion = "1.4.0";
+        public const ushort ProtocolVersion = 4;
         public const int DefaultPort = 7777;
         public const int MaxPacketSize = 262144;
         public const int MaxNameLength = 32;

@@ -94,10 +94,8 @@ class Program
                 throw new Exception($"Expected WorldStateSnapshot on Bob, got {frameSnap2?.Type}");
 
             // Alice should receive PlayerJoined for Bob
-            var frameAlicePj = await PacketSerializer.ReadFrameAsync(stream1, CancellationToken.None);
-            if (!frameAlicePj.HasValue || frameAlicePj.Value.Type != PacketType.PlayerJoined)
-                throw new Exception($"Expected PlayerJoined on Alice, got {frameAlicePj?.Type}");
-            var pjBob = PacketSerializer.DeserializePlayerJoined(frameAlicePj.Value.Payload);
+            var frameAlicePj = await ReadNextOfTypeAsync(stream1, PacketType.PlayerJoined);
+            var pjBob = PacketSerializer.DeserializePlayerJoined(frameAlicePj.Payload);
             if (pjBob.PlayerId != 2 || pjBob.PlayerName != "Bob")
                 throw new Exception($"Invalid PlayerJoined payload: {pjBob.PlayerId}, {pjBob.PlayerName}");
             Console.WriteLine("[PASS] Alice received PlayerJoined for Bob");
@@ -113,10 +111,8 @@ class Program
             await stream1.WriteAsync(sockBytes, 0, sockBytes.Length);
 
             // Bob receives ItemSocketSync
-            var frameBobSock = await PacketSerializer.ReadFrameAsync(stream2, CancellationToken.None);
-            if (!frameBobSock.HasValue || frameBobSock.Value.Type != PacketType.ItemSocketSync)
-                throw new Exception($"Expected ItemSocketSync on Bob, got {frameBobSock?.Type}");
-            var recvSock = PacketSerializer.DeserializeItemSocketSync(frameBobSock.Value.Payload);
+            var frameBobSock = await ReadNextOfTypeAsync(stream2, PacketType.ItemSocketSync);
+            var recvSock = PacketSerializer.DeserializeItemSocketSync(frameBobSock.Payload);
             if (recvSock.SocketPath != "/Sector/Socket_0" || !recvSock.IsSocketed)
                 throw new Exception($"SocketSync payload mismatch");
             Console.WriteLine("[PASS] Bob received ItemSocketSync successfully");
@@ -134,10 +130,8 @@ class Program
             await stream2.WriteAsync(raftBytes, 0, raftBytes.Length);
 
             // Alice receives RaftSync
-            var frameAliceRaft = await PacketSerializer.ReadFrameAsync(stream1, CancellationToken.None);
-            if (!frameAliceRaft.HasValue || frameAliceRaft.Value.Type != PacketType.RaftSync)
-                throw new Exception($"Expected RaftSync on Alice, got {frameAliceRaft?.Type}");
-            var recvRaft = PacketSerializer.DeserializeRaftSync(frameAliceRaft.Value.Payload);
+            var frameAliceRaft = await ReadNextOfTypeAsync(stream1, PacketType.RaftSync);
+            var recvRaft = PacketSerializer.DeserializeRaftSync(frameAliceRaft.Payload);
             if (recvRaft.RaftPath != "/RingWorld/Raft_HiddenGorge" || recvRaft.RefBodyId != 20)
                 throw new Exception($"RaftSync payload mismatch");
             Console.WriteLine("[PASS] Alice received RaftSync successfully");
@@ -154,10 +148,8 @@ class Program
             await stream2.WriteAsync(paxBytes, 0, paxBytes.Length);
 
             // Alice receives PassengerSync
-            var frameAlicePax = await PacketSerializer.ReadFrameAsync(stream1, CancellationToken.None);
-            if (!frameAlicePax.HasValue || frameAlicePax.Value.Type != PacketType.PassengerSync)
-                throw new Exception($"Expected PassengerSync on Alice, got {frameAlicePax?.Type}");
-            var recvPax = PacketSerializer.DeserializePassengerSync(frameAlicePax.Value.Payload);
+            var frameAlicePax = await ReadNextOfTypeAsync(stream1, PacketType.PassengerSync);
+            var recvPax = PacketSerializer.DeserializePassengerSync(frameAlicePax.Payload);
             if (recvPax.PassengerPlayerId != 2 || recvPax.HostShipPlayerId != 1 || !recvPax.IsPassenger)
                 throw new Exception($"PassengerSync payload mismatch");
             Console.WriteLine("[PASS] Alice received PassengerSync (Bob boarded Alice's ship)");
@@ -173,10 +165,8 @@ class Program
             byte[] doorBytes = PacketSerializer.SerializeWorldObjectState(nomaiDoorPkt);
             await stream1.WriteAsync(doorBytes, 0, doorBytes.Length);
 
-            var frameBobDoor = await PacketSerializer.ReadFrameAsync(stream2, CancellationToken.None);
-            if (!frameBobDoor.HasValue || frameBobDoor.Value.Type != PacketType.WorldObjectState)
-                throw new Exception($"Expected WorldObjectState on Bob, got {frameBobDoor?.Type}");
-            var recvDoor = PacketSerializer.DeserializeWorldObjectState(frameBobDoor.Value.Payload);
+            var frameBobDoor = await ReadNextOfTypeAsync(stream2, PacketType.WorldObjectState);
+            var recvDoor = PacketSerializer.DeserializeWorldObjectState(frameBobDoor.Payload);
             if (recvDoor.Kind != WorldObjectKind.NomaiMultiPartDoor || recvDoor.ObjectPath != "/Sector/AirlockDoor_0" || recvDoor.StateValue != 1)
                 throw new Exception("NomaiMultiPartDoor sync payload mismatch");
             Console.WriteLine("[PASS] Bob received NomaiMultiPartDoor sync successfully");
@@ -191,10 +181,8 @@ class Program
             byte[] slideBytes = PacketSerializer.SerializeWorldObjectState(slidePkt);
             await stream2.WriteAsync(slideBytes, 0, slideBytes.Length);
 
-            var frameAliceSlide = await PacketSerializer.ReadFrameAsync(stream1, CancellationToken.None);
-            if (!frameAliceSlide.HasValue || frameAliceSlide.Value.Type != PacketType.WorldObjectState)
-                throw new Exception($"Expected WorldObjectState on Alice, got {frameAliceSlide?.Type}");
-            var recvSlide = PacketSerializer.DeserializeWorldObjectState(frameAliceSlide.Value.Payload);
+            var frameAliceSlide = await ReadNextOfTypeAsync(stream1, PacketType.WorldObjectState);
+            var recvSlide = PacketSerializer.DeserializeWorldObjectState(frameAliceSlide.Payload);
             if (recvSlide.Kind != WorldObjectKind.SlideProjector || recvSlide.ObjectPath != "/Sector/SlideProjector_Library" || recvSlide.StateValue != 1)
                 throw new Exception("SlideProjector sync payload mismatch");
             Console.WriteLine("[PASS] Alice received SlideProjector sync successfully");
@@ -231,10 +219,8 @@ class Program
                     Immediate = false
                 });
                 await stream1.WriteAsync(pktBytes, 0, pktBytes.Length);
-                var frameBob = await PacketSerializer.ReadFrameAsync(stream2, CancellationToken.None);
-                if (!frameBob.HasValue || frameBob.Value.Type != PacketType.WorldObjectState)
-                    throw new Exception($"Expected WorldObjectState ({kind}) on Bob, got {frameBob?.Type}");
-                var recvObj = PacketSerializer.DeserializeWorldObjectState(frameBob.Value.Payload);
+                var frameBob = await ReadNextOfTypeAsync(stream2, PacketType.WorldObjectState);
+                var recvObj = PacketSerializer.DeserializeWorldObjectState(frameBob.Payload);
                 if (recvObj.Kind != kind || recvObj.ObjectPath != path || recvObj.StateValue != stateVal)
                     throw new Exception($"{kind} sync payload mismatch");
             }
@@ -248,10 +234,8 @@ class Program
                 Flags = PlayerStateFlags.WearingSuit | PlayerStateFlags.LanternFocused
             });
             await stream1.WriteAsync(aliceStateBytes, 0, aliceStateBytes.Length);
-            var frameBobState = await PacketSerializer.ReadFrameAsync(stream2, CancellationToken.None);
-            if (!frameBobState.HasValue || frameBobState.Value.Type != PacketType.PlayerState)
-                throw new Exception($"Expected PlayerState on Bob, got {frameBobState?.Type}");
-            var recvAliceState = PacketSerializer.DeserializePlayerState(frameBobState.Value.Payload);
+            var frameBobState = await ReadNextOfTypeAsync(stream2, PacketType.PlayerState);
+            var recvAliceState = PacketSerializer.DeserializePlayerState(frameBobState.Payload);
             if ((recvAliceState.Flags & PlayerStateFlags.LanternFocused) == 0 || (recvAliceState.Flags & PlayerStateFlags.WearingSuit) == 0)
                 throw new Exception("PlayerStateFlags.LanternFocused lost in transit");
             Console.WriteLine("[PASS] PlayerStateFlags.LanternFocused round-tripped through server");
@@ -358,6 +342,95 @@ class Program
             if (recvSpawn.ActionType != PlayerActionType.SpawnFriend || recvSpawn.SourcePlayerId != 1)
                 throw new Exception("SpawnFriend action mismatch");
             Console.WriteLine("[PASS] Dead Bob received SpawnFriend action from Alice");
+
+            // Test Protocol v4 Packets: ReadyState, TimeScaleSync, WorldHashCheck, AuthorityLease, ItemCarryState, ShipDamageState, HazardEvent, QuantumState
+            var readyPkt = new ReadyStatePacket { PlayerId = 1, IsReady = true, SceneName = "SolarSystem" };
+            await stream1.WriteAsync(PacketSerializer.SerializeReadyState(readyPkt), 0, PacketSerializer.SerializeReadyState(readyPkt).Length);
+            var frameBobReady = await ReadNextOfTypeAsync(stream2, PacketType.ReadyState);
+            var recvReady = PacketSerializer.DeserializeReadyState(frameBobReady.Payload);
+            if (!recvReady.IsReady || recvReady.SceneName != "SolarSystem")
+                throw new Exception("ReadyState mismatch");
+            Console.WriteLine("[PASS] Bob received ReadyState sync from Alice");
+
+            var timeScalePkt = new TimeScaleSyncPacket { TargetTimeScale = 0.5f, DurationSeconds = 2.0f };
+            await stream1.WriteAsync(PacketSerializer.SerializeTimeScaleSync(timeScalePkt), 0, PacketSerializer.SerializeTimeScaleSync(timeScalePkt).Length);
+            var frameBobTimeScale = await ReadNextOfTypeAsync(stream2, PacketType.TimeScaleSync);
+            var recvTimeScale = PacketSerializer.DeserializeTimeScaleSync(frameBobTimeScale.Payload);
+            if (Math.Abs(recvTimeScale.TargetTimeScale - 0.5f) > 0.01f)
+                throw new Exception("TimeScaleSync mismatch");
+            Console.WriteLine("[PASS] Bob received TimeScaleSync from Alice");
+
+            var hashCheckPkt = new WorldHashCheckPacket { Matches = false, ServerHash = "abc123md5" };
+            await stream1.WriteAsync(PacketSerializer.SerializeWorldHashCheck(hashCheckPkt), 0, PacketSerializer.SerializeWorldHashCheck(hashCheckPkt).Length);
+            var frameAliceHash = await ReadNextOfTypeAsync(stream1, PacketType.WorldHashCheck);
+            var recvHash = PacketSerializer.DeserializeWorldHashCheck(frameAliceHash.Payload);
+            if (!recvHash.Matches || recvHash.ServerHash != "abc123md5")
+                throw new Exception("WorldHashCheck mismatch");
+            Console.WriteLine("[PASS] Alice received WorldHashCheck response from Server");
+
+            var carryPkt = new ItemCarryStatePacket
+            {
+                ItemId = "/Sector/WarpCore",
+                CarrierPlayerId = 1,
+                CarryMode = ItemCarryMode.Carried,
+                RefBodyId = 2,
+                LocalPosition = new NetVec3(1f, 2f, 3f),
+                LocalRotation = NetQuat.Identity,
+                SocketPath = string.Empty
+            };
+            await stream1.WriteAsync(PacketSerializer.SerializeItemCarryState(carryPkt), 0, PacketSerializer.SerializeItemCarryState(carryPkt).Length);
+            var frameBobCarry = await ReadNextOfTypeAsync(stream2, PacketType.ItemCarryState);
+            var recvCarry = PacketSerializer.DeserializeItemCarryState(frameBobCarry.Payload);
+            if (recvCarry.ItemId != "/Sector/WarpCore" || recvCarry.CarryMode != ItemCarryMode.Carried)
+                throw new Exception("ItemCarryState mismatch");
+            Console.WriteLine("[PASS] Bob received ItemCarryState from Alice");
+
+            var shipDamagePkt = new ShipDamageStatePacket
+            {
+                PlayerId = 1,
+                ComponentPath = "/Ship/Reactor",
+                DamageFraction = 0.8f,
+                IsDestroyed = false,
+                DamageType = 1
+            };
+            await stream1.WriteAsync(PacketSerializer.SerializeShipDamageState(shipDamagePkt), 0, PacketSerializer.SerializeShipDamageState(shipDamagePkt).Length);
+            var frameBobDamage = await ReadNextOfTypeAsync(stream2, PacketType.ShipDamageState);
+            var recvDamage = PacketSerializer.DeserializeShipDamageState(frameBobDamage.Payload);
+            if (recvDamage.ComponentPath != "/Ship/Reactor" || Math.Abs(recvDamage.DamageFraction - 0.8f) > 0.01f)
+                throw new Exception("ShipDamageState mismatch");
+            Console.WriteLine("[PASS] Bob received ShipDamageState from Alice");
+
+            var hazardPkt = new HazardEventPacket
+            {
+                SourcePlayerId = 1,
+                HazardType = 2,
+                HazardId = "/DarkBramble/Anglerfish_0",
+                StateValue = 3,
+                Position = new NetVec3(100f, 200f, 300f),
+                Velocity = new NetVec3(10f, 0f, 0f)
+            };
+            await stream1.WriteAsync(PacketSerializer.SerializeHazardEvent(hazardPkt), 0, PacketSerializer.SerializeHazardEvent(hazardPkt).Length);
+            var frameBobHazard = await ReadNextOfTypeAsync(stream2, PacketType.HazardEvent);
+            var recvHazard = PacketSerializer.DeserializeHazardEvent(frameBobHazard.Payload);
+            if (recvHazard.HazardId != "/DarkBramble/Anglerfish_0" || recvHazard.StateValue != 3)
+                throw new Exception("HazardEvent mismatch");
+            Console.WriteLine("[PASS] Bob received HazardEvent from Alice");
+
+            var quantumPkt = new QuantumStatePacket
+            {
+                QuantumId = "/QuantumMoon/QM",
+                CurrentLocationIndex = 4,
+                IsObserved = true,
+                ObserverPlayerId = 1,
+                Position = new NetVec3(0f, 500f, 0f),
+                Rotation = NetQuat.Identity
+            };
+            await stream1.WriteAsync(PacketSerializer.SerializeQuantumState(quantumPkt), 0, PacketSerializer.SerializeQuantumState(quantumPkt).Length);
+            var frameBobQuantum = await ReadNextOfTypeAsync(stream2, PacketType.QuantumState);
+            var recvQuantum = PacketSerializer.DeserializeQuantumState(frameBobQuantum.Payload);
+            if (recvQuantum.QuantumId != "/QuantumMoon/QM" || recvQuantum.CurrentLocationIndex != 4)
+                throw new Exception("QuantumState mismatch");
+            Console.WriteLine("[PASS] Bob received QuantumState from Alice");
 
             // Test All-Players-Dead automatic TimeLoopSync ForceRestart
             byte[] aliceDeadBytes = PacketSerializer.SerializePlayerState(new PlayerStatePacket { PlayerId = 1, RefBodyId = 2, Flags = PlayerStateFlags.IsDead });

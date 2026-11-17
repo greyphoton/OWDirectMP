@@ -49,6 +49,8 @@ namespace OWDirectMP.Mod
         private bool _hasServerLoopSync;
         private bool _pendingSharedLoopRestart;
         private bool _hasPendingTimeLoopApply;
+        private uint _currentWorldAuthorityPlayerId;
+        private bool _sentReadyStateForCurrentScene;
 
         private readonly List<GhostSyncPacket> _ghostSyncBuffer = new List<GhostSyncPacket>(16);
         private readonly List<NetEvent> _drainedEvents = new List<NetEvent>(64);
@@ -130,6 +132,7 @@ namespace OWDirectMP.Mod
             _wasLocalProbeLaunched = false;
             _serverLoopElapsed = 0f;
             _hasServerLoopSync = false;
+            _sentReadyStateForCurrentScene = false;
             RemotePlayerProxy.ClearLightPresets();
 
             if (IsPlayableScene(newScene))
@@ -1366,6 +1369,7 @@ namespace OWDirectMP.Mod
                         }
 
                         _menuUI?.AddChatLine($"Joined as #{resp.AssignedPlayerId} '{_playerName}'. Players online: {_proxies.Count + 1}");
+                        MultiplayerSaveManager.SetMultiplayerActive(true);
                         bool firstInEmptyServer = _proxies.Count == 0 && resp.CurrentLoopElapsed < 2.0f && IsPlayableScene(LoadManager.GetCurrentScene());
                         ApplyServerTimeLoop(resp.CurrentLoopElapsed, forceRestart: firstInEmptyServer);
 
@@ -1585,7 +1589,34 @@ namespace OWDirectMP.Mod
                         break;
                     }
 
+                    case NetEventType.ReadyState:
+                    {
+                        var ready = (ReadyStatePacket)ev.Payload!;
+                        _menuUI?.AddChatLine($"[Ready] Player #{ready.PlayerId} ready={ready.IsReady} scene='{ready.SceneName}'");
+                        break;
+                    }
+
+                    case NetEventType.TimeScaleSync:
+                    {
+                        var timeScale = (TimeScaleSyncPacket)ev.Payload!;
+                        try
+                        {
+                            OWTime.SetTimeScale(Mathf.Clamp(timeScale.TargetTimeScale, 0f, 2f));
+                        }
+                        catch { }
+                        break;
+                    }
+
+                    case NetEventType.AuthorityLease:
+                    {
+                        var lease = (AuthorityLeasePacket)ev.Payload!;
+                        _currentWorldAuthorityPlayerId = lease.AuthorityPlayerId;
+                        _menuUI?.AddChatLine($"[Authority] {lease.TargetId} authority -> Player #{lease.AuthorityPlayerId}");
+                        break;
+                    }
+
                     case NetEventType.Disconnected:
+                        MultiplayerSaveManager.SetMultiplayerActive(false);
                         ClearAllProxies();
                         _hasServerLoopSync = false;
                         _menuUI?.SetProximityPrompt(null);
@@ -1611,6 +1642,9 @@ namespace OWDirectMP.Mod
         {
             uint myId = _netClient.LocalPlayerId;
             if (myId == 0) return false;
+            if (_currentWorldAuthorityPlayerId != 0)
+                return _currentWorldAuthorityPlayerId == myId;
+
             foreach (var id in _proxies.Keys)
             {
                 if (id < myId)
@@ -1643,6 +1677,28 @@ namespace OWDirectMP.Mod
         {
             if (!_inPlayableScene || LoadManager.IsBusy())
                 return;
+
+            if (!_sentReadyStateForCurrentScene && _netClient.IsConnected && _netClient.LocalPlayerId != 0)
+            {
+                bool hasWokenUp = true;
+                try
+                {
+                    hasWokenUp = PlayerState.IsSleepingAtCampfire() == false;
+                }
+                catch { }
+
+                if (hasWokenUp)
+                {
+                    _sentReadyStateForCurrentScene = true;
+                    string sceneName = LoadManager.GetCurrentScene().ToString();
+                    _netClient.Send(PacketSerializer.SerializeReadyState(new ReadyStatePacket
+                    {
+                        PlayerId = _netClient.LocalPlayerId,
+                        IsReady = true,
+                        SceneName = sceneName
+                    }));
+                }
+            }
 
             SharedWorldManager.LocalPlayerId = _netClient.LocalPlayerId;
             OWRigidbody? playerBody = Locator.GetPlayerBody();
@@ -1716,6 +1772,22 @@ namespace OWDirectMP.Mod
                         vel = new NetVec3(localDreamRaftOffset.x, localDreamRaftOffset.y, localDreamRaftOffset.z);
                     }
 
+                    float cameraPitch = 0f;
+                    try
+                    {
+                        var camCtrl = Locator.GetPlayerCameraController();
+                        if (camCtrl != null)
+                            cameraPitch = camCtrl.GetDegreesY();
+                    }
+                    catch { }
+
+                    Vector3 localAngVel = Vector3.zero;
+                    try
+                    {
+                        localAngVel = playerBody.transform.InverseTransformDirection(playerBody.GetAngularVelocity());
+                    }
+                    catch { }
+
                     _netClient.Send(PacketSerializer.SerializePlayerState(new PlayerStatePacket
                     {
                         PlayerId = _netClient.LocalPlayerId,
@@ -1723,7 +1795,9 @@ namespace OWDirectMP.Mod
                         Position = pos,
                         Rotation = rot,
                         Velocity = vel,
-                        Flags = flags
+                        Flags = flags,
+                        CameraPitch = cameraPitch,
+                        AngularVelocity = new NetVec3(localAngVel.x, localAngVel.y, localAngVel.z)
                     }));
                 }
             }
@@ -1740,6 +1814,13 @@ namespace OWDirectMP.Mod
 
                     bool thrusters = _cachedShipThruster != null && _cachedShipThruster.IsTranslationalThrusterFiring();
 
+                    Vector3 shipAngVel = Vector3.zero;
+                    try
+                    {
+                        shipAngVel = shipBody.transform.InverseTransformDirection(shipBody.GetAngularVelocity());
+                    }
+                    catch { }
+
                     _netClient.Send(PacketSerializer.SerializeShipState(new ShipStatePacket
                     {
                         PlayerId = _netClient.LocalPlayerId,
@@ -1747,7 +1828,8 @@ namespace OWDirectMP.Mod
                         Position = pos,
                         Rotation = rot,
                         Velocity = vel,
-                        ThrustersActive = thrusters
+                        ThrustersActive = thrusters,
+                        AngularVelocity = new NetVec3(shipAngVel.x, shipAngVel.y, shipAngVel.z)
                     }));
                 }
             }

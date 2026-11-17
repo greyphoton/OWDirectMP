@@ -21,6 +21,14 @@ namespace OWDirectMP.Shared
         RaftSync = 17,
         ItemSocketSync = 18,
         PassengerSync = 19,
-        GhostSync = 20
+        GhostSync = 20,
+        ReadyState = 21,
+        TimeScaleSync = 22,
+        WorldHashCheck = 23,
+        AuthorityLease = 24,
+        ItemCarryState = 25,
+        ShipDamageState = 26,
+        HazardEvent = 27,
+        QuantumState = 28
     }
 }

@@ -18,6 +18,10 @@ public sealed class ClientSession : IAsyncDisposable
     public string PlayerName { get; private set; } = string.Empty;
     public bool IsJoined { get; private set; }
     public bool IsDead { get; private set; }
+    public bool IsReady { get; private set; }
+    public string SceneName { get; private set; } = string.Empty;
+    public bool IsHeadlessBot { get; private set; }
+    public string WorldHash { get; private set; } = string.Empty;
     public EndPoint? RemoteEndPoint => _client.Client.RemoteEndPoint;
     public DateTime LastSeenUtc { get; private set; } = DateTime.UtcNow;
 
@@ -35,11 +39,20 @@ public sealed class ClientSession : IAsyncDisposable
         });
     }
 
-    public void MarkJoined(string playerName)
+    public void MarkJoined(string playerName, bool isHeadlessBot = false, string worldHash = "")
     {
         PlayerName = playerName;
         IsJoined = true;
         IsDead = false;
+        IsHeadlessBot = isHeadlessBot;
+        WorldHash = worldHash ?? string.Empty;
+        Touch();
+    }
+
+    public void SetReadyState(bool isReady, string sceneName)
+    {
+        IsReady = isReady;
+        SceneName = sceneName ?? string.Empty;
         Touch();
     }
 

@@ -26,13 +26,27 @@ namespace OWDirectMP.Shared
             w.Write(pkt.ProtocolVersion);
             WriteString(w, pkt.ModVersion, 32);
             WriteString(w, pkt.PlayerName, ProtocolConstants.MaxNameLength);
+            w.Write(pkt.IsHeadlessBot);
+            WriteString(w, pkt.WorldHash, 64);
         });
 
-        public static JoinRequestPacket DeserializeJoinRequest(byte[] payload) => Read(payload, r => new JoinRequestPacket
+        public static JoinRequestPacket DeserializeJoinRequest(byte[] payload) => Read(payload, r =>
         {
-            ProtocolVersion = r.ReadUInt16(),
-            ModVersion = ReadString(r, 32),
-            PlayerName = ReadString(r, ProtocolConstants.MaxNameLength)
+            var pkt = new JoinRequestPacket
+            {
+                ProtocolVersion = r.ReadUInt16(),
+                ModVersion = ReadString(r, 32),
+                PlayerName = ReadString(r, ProtocolConstants.MaxNameLength)
+            };
+            if (r.BaseStream.Position < r.BaseStream.Length)
+            {
+                pkt.IsHeadlessBot = r.ReadBoolean();
+            }
+            if (r.BaseStream.Position < r.BaseStream.Length)
+            {
+                pkt.WorldHash = ReadString(r, 64);
+            }
+            return pkt;
         });
 
         public static byte[] SerializeJoinResponse(JoinResponsePacket pkt) => Frame(PacketType.JoinResponse, w =>
@@ -109,16 +123,30 @@ namespace OWDirectMP.Shared
             WriteQuat(w, pkt.Rotation);
             WriteVec3(w, pkt.Velocity);
             w.Write((byte)pkt.Flags);
+            w.Write(pkt.CameraPitch);
+            WriteVec3(w, pkt.AngularVelocity);
         });
 
-        public static PlayerStatePacket DeserializePlayerState(byte[] payload) => Read(payload, r => new PlayerStatePacket
+        public static PlayerStatePacket DeserializePlayerState(byte[] payload) => Read(payload, r =>
         {
-            PlayerId = r.ReadUInt32(),
-            RefBodyId = r.ReadInt32(),
-            Position = ReadVec3(r),
-            Rotation = ReadQuat(r),
-            Velocity = ReadVec3(r),
-            Flags = (PlayerStateFlags)r.ReadByte()
+            var pkt = new PlayerStatePacket
+            {
+                PlayerId = r.ReadUInt32(),
+                RefBodyId = r.ReadInt32(),
+                Position = ReadVec3(r),
+                Rotation = ReadQuat(r),
+                Velocity = ReadVec3(r),
+                Flags = (PlayerStateFlags)r.ReadByte()
+            };
+            if (r.BaseStream.Position + sizeof(float) <= r.BaseStream.Length)
+            {
+                pkt.CameraPitch = r.ReadSingle();
+            }
+            if (r.BaseStream.Position + sizeof(float) * 3 <= r.BaseStream.Length)
+            {
+                pkt.AngularVelocity = ReadVec3(r);
+            }
+            return pkt;
         });
 
         public static byte[] SerializeShipState(ShipStatePacket pkt) => Frame(PacketType.ShipState, w =>
@@ -129,16 +157,25 @@ namespace OWDirectMP.Shared
             WriteQuat(w, pkt.Rotation);
             WriteVec3(w, pkt.Velocity);
             w.Write(pkt.ThrustersActive);
+            WriteVec3(w, pkt.AngularVelocity);
         });
 
-        public static ShipStatePacket DeserializeShipState(byte[] payload) => Read(payload, r => new ShipStatePacket
+        public static ShipStatePacket DeserializeShipState(byte[] payload) => Read(payload, r =>
         {
-            PlayerId = r.ReadUInt32(),
-            RefBodyId = r.ReadInt32(),
-            Position = ReadVec3(r),
-            Rotation = ReadQuat(r),
-            Velocity = ReadVec3(r),
-            ThrustersActive = r.ReadBoolean()
+            var pkt = new ShipStatePacket
+            {
+                PlayerId = r.ReadUInt32(),
+                RefBodyId = r.ReadInt32(),
+                Position = ReadVec3(r),
+                Rotation = ReadQuat(r),
+                Velocity = ReadVec3(r),
+                ThrustersActive = r.ReadBoolean()
+            };
+            if (r.BaseStream.Position + sizeof(float) * 3 <= r.BaseStream.Length)
+            {
+                pkt.AngularVelocity = ReadVec3(r);
+            }
+            return pkt;
         });
 
         public static byte[] SerializeTimeLoopSync(TimeLoopSyncPacket pkt) => Frame(PacketType.TimeLoopSync, w =>
@@ -318,16 +355,25 @@ namespace OWDirectMP.Shared
             WriteVec3(w, pkt.Position);
             WriteQuat(w, pkt.Rotation);
             WriteVec3(w, pkt.Velocity);
+            WriteVec3(w, pkt.AngularVelocity);
         }
 
-        private static RaftSyncPacket ReadRaft(BinaryReader r) => new RaftSyncPacket
+        private static RaftSyncPacket ReadRaft(BinaryReader r)
         {
-            RaftPath = ReadString(r, ProtocolConstants.MaxPathLength),
-            RefBodyId = r.ReadInt32(),
-            Position = ReadVec3(r),
-            Rotation = ReadQuat(r),
-            Velocity = ReadVec3(r)
-        };
+            var pkt = new RaftSyncPacket
+            {
+                RaftPath = ReadString(r, ProtocolConstants.MaxPathLength),
+                RefBodyId = r.ReadInt32(),
+                Position = ReadVec3(r),
+                Rotation = ReadQuat(r),
+                Velocity = ReadVec3(r)
+            };
+            if (r.BaseStream.Position + sizeof(float) * 3 <= r.BaseStream.Length)
+            {
+                pkt.AngularVelocity = ReadVec3(r);
+            }
+            return pkt;
+        }
 
         private static void WriteItemSocket(BinaryWriter w, ItemSocketSyncPacket pkt)
         {
@@ -405,6 +451,138 @@ namespace OWDirectMP.Shared
             LanternFocus = r.ReadSingle(),
             LanternConcealed = r.ReadBoolean(),
             GrabbingTarget = r.ReadBoolean()
+        });
+
+        public static byte[] SerializeReadyState(ReadyStatePacket pkt) => Frame(PacketType.ReadyState, w =>
+        {
+            w.Write(pkt.PlayerId);
+            w.Write(pkt.IsReady);
+            WriteString(w, pkt.SceneName, 64);
+        });
+
+        public static ReadyStatePacket DeserializeReadyState(byte[] payload) => Read(payload, r => new ReadyStatePacket
+        {
+            PlayerId = r.ReadUInt32(),
+            IsReady = r.ReadBoolean(),
+            SceneName = ReadString(r, 64)
+        });
+
+        public static byte[] SerializeTimeScaleSync(TimeScaleSyncPacket pkt) => Frame(PacketType.TimeScaleSync, w =>
+        {
+            w.Write(pkt.TargetTimeScale);
+            w.Write(pkt.DurationSeconds);
+        });
+
+        public static TimeScaleSyncPacket DeserializeTimeScaleSync(byte[] payload) => Read(payload, r => new TimeScaleSyncPacket
+        {
+            TargetTimeScale = r.ReadSingle(),
+            DurationSeconds = r.ReadSingle()
+        });
+
+        public static byte[] SerializeWorldHashCheck(WorldHashCheckPacket pkt) => Frame(PacketType.WorldHashCheck, w =>
+        {
+            w.Write(pkt.Matches);
+            WriteString(w, pkt.ServerHash, 64);
+        });
+
+        public static WorldHashCheckPacket DeserializeWorldHashCheck(byte[] payload) => Read(payload, r => new WorldHashCheckPacket
+        {
+            Matches = r.ReadBoolean(),
+            ServerHash = ReadString(r, 64)
+        });
+
+        public static byte[] SerializeAuthorityLease(AuthorityLeasePacket pkt) => Frame(PacketType.AuthorityLease, w =>
+        {
+            w.Write(pkt.AuthorityPlayerId);
+            w.Write(pkt.DomainType);
+            WriteString(w, pkt.TargetId, 128);
+        });
+
+        public static AuthorityLeasePacket DeserializeAuthorityLease(byte[] payload) => Read(payload, r => new AuthorityLeasePacket
+        {
+            AuthorityPlayerId = r.ReadUInt32(),
+            DomainType = r.ReadByte(),
+            TargetId = ReadString(r, 128)
+        });
+
+        public static byte[] SerializeItemCarryState(ItemCarryStatePacket pkt) => Frame(PacketType.ItemCarryState, w =>
+        {
+            WriteString(w, pkt.ItemId, ProtocolConstants.MaxPathLength);
+            w.Write(pkt.CarrierPlayerId);
+            w.Write((byte)pkt.CarryMode);
+            w.Write(pkt.RefBodyId);
+            WriteVec3(w, pkt.LocalPosition);
+            WriteQuat(w, pkt.LocalRotation);
+            WriteString(w, pkt.SocketPath, ProtocolConstants.MaxPathLength);
+        });
+
+        public static ItemCarryStatePacket DeserializeItemCarryState(byte[] payload) => Read(payload, r => new ItemCarryStatePacket
+        {
+            ItemId = ReadString(r, ProtocolConstants.MaxPathLength),
+            CarrierPlayerId = r.ReadUInt32(),
+            CarryMode = (ItemCarryMode)r.ReadByte(),
+            RefBodyId = r.ReadInt32(),
+            LocalPosition = ReadVec3(r),
+            LocalRotation = ReadQuat(r),
+            SocketPath = ReadString(r, ProtocolConstants.MaxPathLength)
+        });
+
+        public static byte[] SerializeShipDamageState(ShipDamageStatePacket pkt) => Frame(PacketType.ShipDamageState, w =>
+        {
+            w.Write(pkt.PlayerId);
+            WriteString(w, pkt.ComponentPath, ProtocolConstants.MaxPathLength);
+            w.Write(pkt.DamageFraction);
+            w.Write(pkt.IsDestroyed);
+            w.Write(pkt.DamageType);
+        });
+
+        public static ShipDamageStatePacket DeserializeShipDamageState(byte[] payload) => Read(payload, r => new ShipDamageStatePacket
+        {
+            PlayerId = r.ReadUInt32(),
+            ComponentPath = ReadString(r, ProtocolConstants.MaxPathLength),
+            DamageFraction = r.ReadSingle(),
+            IsDestroyed = r.ReadBoolean(),
+            DamageType = r.ReadByte()
+        });
+
+        public static byte[] SerializeHazardEvent(HazardEventPacket pkt) => Frame(PacketType.HazardEvent, w =>
+        {
+            w.Write(pkt.SourcePlayerId);
+            w.Write(pkt.HazardType);
+            WriteString(w, pkt.HazardId, 128);
+            w.Write(pkt.StateValue);
+            WriteVec3(w, pkt.Position);
+            WriteVec3(w, pkt.Velocity);
+        });
+
+        public static HazardEventPacket DeserializeHazardEvent(byte[] payload) => Read(payload, r => new HazardEventPacket
+        {
+            SourcePlayerId = r.ReadUInt32(),
+            HazardType = r.ReadByte(),
+            HazardId = ReadString(r, 128),
+            StateValue = r.ReadInt32(),
+            Position = ReadVec3(r),
+            Velocity = ReadVec3(r)
+        });
+
+        public static byte[] SerializeQuantumState(QuantumStatePacket pkt) => Frame(PacketType.QuantumState, w =>
+        {
+            WriteString(w, pkt.QuantumId, 128);
+            w.Write(pkt.CurrentLocationIndex);
+            w.Write(pkt.IsObserved);
+            w.Write(pkt.ObserverPlayerId);
+            WriteVec3(w, pkt.Position);
+            WriteQuat(w, pkt.Rotation);
+        });
+
+        public static QuantumStatePacket DeserializeQuantumState(byte[] payload) => Read(payload, r => new QuantumStatePacket
+        {
+            QuantumId = ReadString(r, 128),
+            CurrentLocationIndex = r.ReadInt32(),
+            IsObserved = r.ReadBoolean(),
+            ObserverPlayerId = r.ReadUInt32(),
+            Position = ReadVec3(r),
+            Rotation = ReadQuat(r)
         });
 
         private static void WriteWorldObject(BinaryWriter w, WorldObjectStatePacket obj)
