@@ -140,6 +140,13 @@ namespace OWDirectMP.Mod
         private Vector3 _probeTargetPos;
         private Quaternion _probeCurrRot = Quaternion.identity;
         private Quaternion _probeTargetRot = Quaternion.identity;
+        private Quaternion _probeCameraRot = Quaternion.identity;
+        private bool _probeLightActive = true;
+        private Light? _probeLightComponent;
+
+        // Carried items
+        private readonly List<OWItem> _carriedItems = new List<OWItem>();
+        private Transform? _handSocketTransform;
 
         public bool IsInShip => (_playerFlags & PlayerStateFlags.InShip) != 0;
         public bool IsAtFlightConsole => (_playerFlags & PlayerStateFlags.AtFlightConsole) != 0;
@@ -225,6 +232,7 @@ namespace OWDirectMP.Mod
             probeLight.range = 18f;
             probeLight.intensity = 1.6f;
             probeLight.color = new Color(0.75f, 0.92f, 1f);
+            _probeLightComponent = probeLight;
 
             (_probeNameTagTransform, _) = CreateNameTag(_probeRoot.transform, $"Scout [{playerName}]", new Vector3(0f, 0.75f, 0f), _accentColor);
             _probeRoot.SetActive(false);
@@ -740,6 +748,10 @@ namespace OWDirectMP.Mod
             if (rot.x == 0f && rot.y == 0f && rot.z == 0f && rot.w == 0f)
                 rot = Quaternion.identity;
 
+            Quaternion camRot = new Quaternion(pkt.CameraRotation.X, pkt.CameraRotation.Y, pkt.CameraRotation.Z, pkt.CameraRotation.W);
+            if (camRot.x == 0f && camRot.y == 0f && camRot.z == 0f && camRot.w == 0f)
+                camRot = Quaternion.identity;
+
             if (!_probeLaunched || _probeRefBodyId != pkt.RefBodyId)
             {
                 _probeRefBodyId = pkt.RefBodyId;
@@ -750,6 +762,65 @@ namespace OWDirectMP.Mod
 
             _probeTargetPos = pos;
             _probeTargetRot = rot;
+            _probeCameraRot = camRot;
+            _probeLightActive = pkt.LightActive;
+
+            if (_probeLightComponent != null)
+            {
+                _probeLightComponent.enabled = _probeLightActive;
+            }
+        }
+
+        public void AttachCarriedItem(OWItem item)
+        {
+            if (item == null) return;
+            if (!_carriedItems.Contains(item))
+            {
+                _carriedItems.Add(item);
+            }
+
+            Transform parent = GetHandSocketTransform();
+            item.transform.SetParent(parent, false);
+            item.transform.localPosition = new Vector3(0f, 0f, 0.35f);
+            item.transform.localRotation = Quaternion.identity;
+
+            var rb = item.GetComponent<OWRigidbody>();
+            if (rb != null)
+            {
+                rb.SetVelocity(Vector3.zero);
+                rb.SetAngularVelocity(Vector3.zero);
+                rb.enabled = false;
+            }
+        }
+
+        public void DetachCarriedItem(OWItem item)
+        {
+            if (item == null) return;
+            _carriedItems.Remove(item);
+            item.transform.SetParent(null, true);
+            var rb = item.GetComponent<OWRigidbody>();
+            if (rb != null)
+            {
+                rb.enabled = true;
+            }
+        }
+
+        private Transform GetHandSocketTransform()
+        {
+            if (_handSocketTransform != null) return _handSocketTransform;
+
+            if (_playerAnimator != null && _playerAnimator.isHuman)
+            {
+                var rHand = _playerAnimator.GetBoneTransform(HumanBodyBones.RightHand);
+                if (rHand != null)
+                {
+                    _handSocketTransform = rHand;
+                    return _handSocketTransform;
+                }
+            }
+
+            _handSocketTransform = _playerRoot.transform;
+            return _handSocketTransform;
         }
 
         public bool TryGetPlayerWorldLocation(out Vector3 worldPos, out Quaternion worldRot, out int refBodyId)
@@ -1050,7 +1121,12 @@ namespace OWDirectMP.Mod
                     if (!_probeRoot.activeSelf)
                         _probeRoot.SetActive(true);
 
-                    _probeRoot.transform.SetPositionAndRotation(probePos, probeRot);
+                    Quaternion finalProbeRot = probeRot;
+                    if (_probeCameraRot.x != 0f || _probeCameraRot.y != 0f || _probeCameraRot.z != 0f || _probeCameraRot.w != 0f)
+                    {
+                        finalProbeRot = probeRot * _probeCameraRot;
+                    }
+                    _probeRoot.transform.SetPositionAndRotation(probePos, finalProbeRot);
                     if (cam != null)
                         Billboard(_probeNameTagTransform, cam.transform);
                 }
@@ -1534,6 +1610,7 @@ namespace OWDirectMP.Mod
             _fallbackHelmetVisor = null;
             _fallbackJetpackPack = null;
             _playerAnimator = null;
+            _handSocketTransform = null;
             _fallbackJetpackFlame = null;
             _flashlightBulb = null;
             if (_playerVisual != null)

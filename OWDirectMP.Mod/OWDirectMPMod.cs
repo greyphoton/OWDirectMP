@@ -70,6 +70,10 @@ namespace OWDirectMP.Mod
             SharedWorldManager.OnLocalFactRevealed += HandleLocalFactRevealed;
             SharedWorldManager.OnLocalWorldObjectChanged += HandleLocalWorldObjectChanged;
             SharedWorldManager.OnLocalItemSocketChanged += HandleLocalItemSocketChanged;
+            ItemsAndSocketsSync.OnLocalItemCarryChanged += HandleLocalItemCarryChanged;
+            ShipSystemsAndDamageSync.OnLocalShipDamageChanged += HandleLocalShipDamageChanged;
+            HazardsSyncModule.OnLocalHazardEvent += HandleLocalHazardEvent;
+            QuantumSyncModule.OnLocalQuantumStateChanged += HandleLocalQuantumStateChanged;
             SharedWorldManager.OnLocalLoopRestarted += HandleLocalLoopRestarted;
 
             Configure(ModHelper.Config);
@@ -147,6 +151,7 @@ namespace OWDirectMP.Mod
                 try
                 {
                     SharedWorldManager.RebuildWorldCaches();
+                    ItemsAndSocketsSync.CacheInitialItemLocations();
                 }
                 catch (Exception ex)
                 {
@@ -644,6 +649,38 @@ namespace OWDirectMP.Mod
                 return;
 
             _netClient.Send(PacketSerializer.SerializeItemSocketSync(pkt));
+        }
+
+        private void HandleLocalItemCarryChanged(ItemCarryStatePacket pkt)
+        {
+            if (!_netClient.IsJoined)
+                return;
+
+            _netClient.Send(PacketSerializer.SerializeItemCarryState(pkt));
+        }
+
+        private void HandleLocalShipDamageChanged(ShipDamageStatePacket pkt)
+        {
+            if (!_netClient.IsJoined)
+                return;
+
+            _netClient.Send(PacketSerializer.SerializeShipDamageState(pkt));
+        }
+
+        private void HandleLocalHazardEvent(HazardEventPacket pkt)
+        {
+            if (!_netClient.IsJoined)
+                return;
+
+            _netClient.Send(PacketSerializer.SerializeHazardEvent(pkt));
+        }
+
+        private void HandleLocalQuantumStateChanged(QuantumStatePacket pkt)
+        {
+            if (!_netClient.IsJoined)
+                return;
+
+            _netClient.Send(PacketSerializer.SerializeQuantumState(pkt));
         }
 
         private void HandleLocalLoopRestarted()
@@ -1423,6 +1460,14 @@ namespace OWDirectMP.Mod
                                 SharedWorldManager.ApplyRaftSync(snap.Rafts[j]);
                             }
                         }
+
+                        if (snap.ShipDamageStates != null)
+                        {
+                            for (int j = 0; j < snap.ShipDamageStates.Count; j++)
+                            {
+                                ShipSystemsAndDamageSync.ApplyShipDamageState(snap.ShipDamageStates[j]);
+                            }
+                        }
                         break;
                     }
 
@@ -1610,8 +1655,47 @@ namespace OWDirectMP.Mod
                     case NetEventType.AuthorityLease:
                     {
                         var lease = (AuthorityLeasePacket)ev.Payload!;
-                        _currentWorldAuthorityPlayerId = lease.AuthorityPlayerId;
+                        if (lease.DomainType == (byte)AuthorityDomain.World)
+                        {
+                            _currentWorldAuthorityPlayerId = lease.AuthorityPlayerId;
+                        }
+                        else if (lease.DomainType == (byte)AuthorityDomain.Hazards)
+                        {
+                            HazardsSyncModule.HazardsAuthorityPlayerId = lease.AuthorityPlayerId;
+                        }
+                        else if (lease.DomainType == (byte)AuthorityDomain.Quantum)
+                        {
+                            QuantumSyncModule.QuantumAuthorityPlayerId = lease.AuthorityPlayerId;
+                        }
                         _menuUI?.AddChatLine($"[Authority] {lease.TargetId} authority -> Player #{lease.AuthorityPlayerId}");
+                        break;
+                    }
+
+                    case NetEventType.ItemCarryState:
+                    {
+                        var carry = (ItemCarryStatePacket)ev.Payload!;
+                        ItemsAndSocketsSync.ApplyItemCarryState(carry, _proxies);
+                        break;
+                    }
+
+                    case NetEventType.ShipDamageState:
+                    {
+                        var damage = (ShipDamageStatePacket)ev.Payload!;
+                        ShipSystemsAndDamageSync.ApplyShipDamageState(damage);
+                        break;
+                    }
+
+                    case NetEventType.HazardEvent:
+                    {
+                        var hazard = (HazardEventPacket)ev.Payload!;
+                        HazardsSyncModule.ApplyHazardEvent(hazard);
+                        break;
+                    }
+
+                    case NetEventType.QuantumState:
+                    {
+                        var quantum = (QuantumStatePacket)ev.Payload!;
+                        QuantumSyncModule.ApplyQuantumState(quantum);
                         break;
                     }
 
@@ -1847,6 +1931,17 @@ namespace OWDirectMP.Mod
                         if (refAstro != null)
                         {
                             AstroSyncHelper.ToLocal(probeBody, refAstro, out int refId, out NetVec3 pos, out NetQuat rot, out _);
+                            Quaternion camRot = Quaternion.identity;
+                            bool lightOn = true;
+                            try
+                            {
+                                var pCam = probe.transform.Find("ProbeCamera");
+                                if (pCam != null) camRot = pCam.localRotation;
+                                var pLight = probe.GetComponentInChildren<Light>();
+                                if (pLight != null) lightOn = pLight.enabled;
+                            }
+                            catch { }
+
                             _netClient.Send(PacketSerializer.SerializeProbeState(new ProbeStatePacket
                             {
                                 PlayerId = _netClient.LocalPlayerId,
@@ -1854,7 +1949,9 @@ namespace OWDirectMP.Mod
                                 IsAnchored = probe.IsAnchored(),
                                 RefBodyId = refId,
                                 Position = pos,
-                                Rotation = rot
+                                Rotation = rot,
+                                CameraRotation = new NetQuat(camRot.x, camRot.y, camRot.z, camRot.w),
+                                LightActive = lightOn
                             }));
                         }
                     }
@@ -2024,6 +2121,10 @@ namespace OWDirectMP.Mod
             SharedWorldManager.OnLocalFactRevealed -= HandleLocalFactRevealed;
             SharedWorldManager.OnLocalWorldObjectChanged -= HandleLocalWorldObjectChanged;
             SharedWorldManager.OnLocalItemSocketChanged -= HandleLocalItemSocketChanged;
+            ItemsAndSocketsSync.OnLocalItemCarryChanged -= HandleLocalItemCarryChanged;
+            ShipSystemsAndDamageSync.OnLocalShipDamageChanged -= HandleLocalShipDamageChanged;
+            HazardsSyncModule.OnLocalHazardEvent -= HandleLocalHazardEvent;
+            QuantumSyncModule.OnLocalQuantumStateChanged -= HandleLocalQuantumStateChanged;
             SharedWorldManager.OnLocalLoopRestarted -= HandleLocalLoopRestarted;
             LoadManager.OnCompleteSceneLoad -= OnSceneLoaded;
             ExitSpectatorMode();

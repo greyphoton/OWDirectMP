@@ -432,6 +432,25 @@ class Program
                 throw new Exception("QuantumState mismatch");
             Console.WriteLine("[PASS] Bob received QuantumState from Alice");
 
+            // Test ProbeState upgrade (CameraRotation, LightActive)
+            var probePkt = new ProbeStatePacket
+            {
+                PlayerId = 1,
+                IsLaunched = true,
+                IsAnchored = true,
+                RefBodyId = 2,
+                Position = new NetVec3(10f, 20f, 30f),
+                Rotation = NetQuat.Identity,
+                CameraRotation = new NetQuat(0f, 0.7071f, 0f, 0.7071f),
+                LightActive = true
+            };
+            await stream1.WriteAsync(PacketSerializer.SerializeProbeState(probePkt), 0, PacketSerializer.SerializeProbeState(probePkt).Length);
+            var frameBobProbe = await ReadNextOfTypeAsync(stream2, PacketType.ProbeState);
+            var recvProbe = PacketSerializer.DeserializeProbeState(frameBobProbe.Payload);
+            if (!recvProbe.IsLaunched || !recvProbe.LightActive || Math.Abs(recvProbe.CameraRotation.Y - 0.7071f) > 0.01f)
+                throw new Exception("ProbeState upgrade mismatch");
+            Console.WriteLine("[PASS] Bob received upgraded ProbeState with CameraRotation and LightActive");
+
             // Test All-Players-Dead automatic TimeLoopSync ForceRestart
             byte[] aliceDeadBytes = PacketSerializer.SerializePlayerState(new PlayerStatePacket { PlayerId = 1, RefBodyId = 2, Flags = PlayerStateFlags.IsDead });
             byte[] bobDeadAgainBytes = PacketSerializer.SerializePlayerState(new PlayerStatePacket { PlayerId = 2, RefBodyId = 2, Flags = PlayerStateFlags.IsDead });

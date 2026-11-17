@@ -296,6 +296,14 @@ namespace OWDirectMP.Shared
                 for (int i = 0; i < Math.Min(raftCount, 256); i++)
                     WriteRaft(w, pkt.Rafts[i]);
             }
+
+            int dmgCount = pkt.ShipDamageStates?.Count ?? 0;
+            w.Write((ushort)Math.Min(dmgCount, 256));
+            if (pkt.ShipDamageStates != null)
+            {
+                for (int i = 0; i < Math.Min(dmgCount, 256); i++)
+                    WriteShipDamage(w, pkt.ShipDamageStates[i]);
+            }
         });
 
         public static WorldStateSnapshotPacket DeserializeWorldStateSnapshot(byte[] payload) => Read(payload, r =>
@@ -320,6 +328,14 @@ namespace OWDirectMP.Shared
             pkt.Rafts = new List<RaftSyncPacket>(raftCount);
             for (int i = 0; i < raftCount; i++)
                 pkt.Rafts.Add(ReadRaft(r));
+
+            if (r.BaseStream.Position + sizeof(ushort) <= r.BaseStream.Length)
+            {
+                ushort dmgCount = r.ReadUInt16();
+                pkt.ShipDamageStates = new List<ShipDamageStatePacket>(dmgCount);
+                for (int i = 0; i < dmgCount; i++)
+                    pkt.ShipDamageStates.Add(ReadShipDamage(r));
+            }
 
             return pkt;
         });
@@ -389,6 +405,27 @@ namespace OWDirectMP.Shared
             IsSocketed = r.ReadBoolean()
         };
 
+        private static void WriteShipDamage(BinaryWriter w, ShipDamageStatePacket pkt)
+        {
+            w.Write(pkt.PlayerId);
+            WriteString(w, pkt.ComponentPath, ProtocolConstants.MaxPathLength);
+            w.Write(pkt.DamageFraction);
+            w.Write(pkt.IsDestroyed);
+            w.Write(pkt.DamageType);
+        }
+
+        private static ShipDamageStatePacket ReadShipDamage(BinaryReader r)
+        {
+            return new ShipDamageStatePacket
+            {
+                PlayerId = r.ReadUInt32(),
+                ComponentPath = ReadString(r, ProtocolConstants.MaxPathLength),
+                DamageFraction = r.ReadSingle(),
+                IsDestroyed = r.ReadBoolean(),
+                DamageType = r.ReadByte()
+            };
+        }
+
         public static byte[] SerializeProbeState(ProbeStatePacket pkt) => Frame(PacketType.ProbeState, w =>
         {
             w.Write(pkt.PlayerId);
@@ -397,16 +434,30 @@ namespace OWDirectMP.Shared
             w.Write(pkt.RefBodyId);
             WriteVec3(w, pkt.Position);
             WriteQuat(w, pkt.Rotation);
+            WriteQuat(w, pkt.CameraRotation);
+            w.Write(pkt.LightActive);
         });
 
-        public static ProbeStatePacket DeserializeProbeState(byte[] payload) => Read(payload, r => new ProbeStatePacket
+        public static ProbeStatePacket DeserializeProbeState(byte[] payload) => Read(payload, r =>
         {
-            PlayerId = r.ReadUInt32(),
-            IsLaunched = r.ReadBoolean(),
-            IsAnchored = r.ReadBoolean(),
-            RefBodyId = r.ReadInt32(),
-            Position = ReadVec3(r),
-            Rotation = ReadQuat(r)
+            var pkt = new ProbeStatePacket
+            {
+                PlayerId = r.ReadUInt32(),
+                IsLaunched = r.ReadBoolean(),
+                IsAnchored = r.ReadBoolean(),
+                RefBodyId = r.ReadInt32(),
+                Position = ReadVec3(r),
+                Rotation = ReadQuat(r)
+            };
+            if (r.BaseStream.Position + sizeof(float) * 4 <= r.BaseStream.Length)
+            {
+                pkt.CameraRotation = ReadQuat(r);
+            }
+            if (r.BaseStream.Position < r.BaseStream.Length)
+            {
+                pkt.LightActive = r.ReadBoolean();
+            }
+            return pkt;
         });
 
         public static byte[] SerializePlayerAction(PlayerActionPacket pkt) => Frame(PacketType.PlayerAction, w =>

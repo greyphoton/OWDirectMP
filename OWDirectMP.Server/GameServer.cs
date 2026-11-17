@@ -18,6 +18,8 @@ public sealed class GameServer
     private readonly HashSet<string> _revealedFacts = new(StringComparer.Ordinal);
     private readonly Dictionary<string, WorldObjectStatePacket> _objectStates = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ItemSocketSyncPacket> _itemSockets = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, ShipDamageStatePacket> _shipDamageStates = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, ItemCarryStatePacket> _activeCarriedItems = new(StringComparer.Ordinal);
     private readonly object _loopLock = new();
     private readonly object _worldLock = new();
     private readonly ReadyBarrierCoordinator _readyBarrier;
@@ -146,6 +148,8 @@ public sealed class GameServer
         {
             _objectStates.Clear();
             _itemSockets.Clear();
+            _shipDamageStates.Clear();
+            _activeCarriedItems.Clear();
         }
         _raftStates.Clear();
         _passengerStates.Clear();
@@ -283,10 +287,19 @@ public sealed class GameServer
                                 Immediate = true
                             }).ToList(),
                             ItemSockets = _itemSockets.Values.ToList(),
-                            Rafts = _raftStates.Values.ToList()
+                            Rafts = _raftStates.Values.ToList(),
+                            ShipDamageStates = _shipDamageStates.Values.ToList()
                         };
                     }
                     session.EnqueueSend(PacketSerializer.SerializeWorldStateSnapshot(snapshot));
+
+                    lock (_worldLock)
+                    {
+                        foreach (var itemCarry in _activeCarriedItems.Values)
+                        {
+                            session.EnqueueSend(PacketSerializer.SerializeItemCarryState(itemCarry));
+                        }
+                    }
 
                     foreach (var passenger in _passengerStates.Values)
                     {
@@ -597,6 +610,20 @@ public sealed class GameServer
                     {
                         var itemCarry = PacketSerializer.DeserializeItemCarryState(pkt.Payload);
                         itemCarry.CarrierPlayerId = session.PlayerId;
+                        lock (_worldLock)
+                        {
+                            if (!string.IsNullOrEmpty(itemCarry.ItemId))
+                            {
+                                if (itemCarry.CarryMode == ItemCarryMode.Dropped)
+                                {
+                                    _activeCarriedItems.Remove(itemCarry.ItemId);
+                                }
+                                else
+                                {
+                                    _activeCarriedItems[itemCarry.ItemId] = itemCarry;
+                                }
+                            }
+                        }
                         BroadcastToAll(PacketSerializer.SerializeItemCarryState(itemCarry), excludePlayerId: session.PlayerId);
                         break;
                     }
@@ -605,6 +632,13 @@ public sealed class GameServer
                     {
                         var shipDamage = PacketSerializer.DeserializeShipDamageState(pkt.Payload);
                         shipDamage.PlayerId = session.PlayerId;
+                        lock (_worldLock)
+                        {
+                            if (!string.IsNullOrEmpty(shipDamage.ComponentPath))
+                            {
+                                _shipDamageStates[shipDamage.ComponentPath] = shipDamage;
+                            }
+                        }
                         BroadcastToAll(PacketSerializer.SerializeShipDamageState(shipDamage), excludePlayerId: session.PlayerId);
                         break;
                     }
@@ -787,6 +821,33 @@ public sealed class GameServer
             {
                 evicted.IsPassenger = false;
                 BroadcastToAll(PacketSerializer.SerializePassengerSync(evicted), excludePlayerId: session.PlayerId);
+            }
+        }
+
+        lock (_worldLock)
+        {
+            var droppedRecoveries = new List<ItemCarryStatePacket>();
+            foreach (var kvp in _activeCarriedItems.ToArray())
+            {
+                if (kvp.Value.CarrierPlayerId == session.PlayerId)
+                {
+                    _activeCarriedItems.Remove(kvp.Key);
+                    // Broadcast recovery: Item is dropped back safely
+                    droppedRecoveries.Add(new ItemCarryStatePacket
+                    {
+                        ItemId = kvp.Value.ItemId,
+                        CarrierPlayerId = 0,
+                        CarryMode = ItemCarryMode.Dropped,
+                        RefBodyId = kvp.Value.RefBodyId,
+                        LocalPosition = kvp.Value.LocalPosition,
+                        LocalRotation = kvp.Value.LocalRotation,
+                        SocketPath = string.Empty
+                    });
+                }
+            }
+            foreach (var recovery in droppedRecoveries)
+            {
+                BroadcastToAll(PacketSerializer.SerializeItemCarryState(recovery), excludePlayerId: session.PlayerId);
             }
         }
 

@@ -44,10 +44,20 @@ public sealed class AuthorityLeaseManager
             var leasePacket = new AuthorityLeasePacket
             {
                 AuthorityPlayerId = newAuthority,
-                DomainType = 0, // 0 = World / General
+                DomainType = (byte)AuthorityDomain.World,
                 TargetId = "World"
             };
             _broadcast(PacketSerializer.SerializeAuthorityLease(leasePacket), null);
+
+            // Reassign default Hazard and Quantum authorities
+            if (!_domainAuthorities.ContainsKey("Hazards"))
+            {
+                SetDomainAuthority((byte)AuthorityDomain.Hazards, "Hazards", newAuthority);
+            }
+            if (!_domainAuthorities.ContainsKey("Quantum"))
+            {
+                SetDomainAuthority((byte)AuthorityDomain.Quantum, "Quantum", newAuthority);
+            }
         }
     }
 

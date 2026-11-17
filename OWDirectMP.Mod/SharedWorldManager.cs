@@ -646,6 +646,11 @@ namespace OWDirectMP.Mod
             var harmony = new Harmony("OWDirectMP.SharedWorld");
             harmony.PatchAll(typeof(SharedWorldManager).Assembly);
             MultiplayerSaveManager.Initialize(harmony);
+            ItemsAndSocketsSync.Initialize(harmony);
+            ShipSystemsAndDamageSync.Initialize(harmony);
+            HandheldToolsSync.Initialize(harmony);
+            HazardsSyncModule.Initialize(harmony);
+            QuantumSyncModule.Initialize(harmony);
             _harmonyApplied = true;
         }
 

@@ -5,6 +5,8 @@ namespace OWDirectMP.Shared
 {
     public struct NetVec3
     {
+        public static readonly NetVec3 Zero = new NetVec3(0f, 0f, 0f);
+
         public float X;
         public float Y;
         public float Z;
@@ -217,6 +219,7 @@ namespace OWDirectMP.Shared
         public List<WorldObjectStatePacket> ObjectStates { get; set; } = new List<WorldObjectStatePacket>();
         public List<ItemSocketSyncPacket> ItemSockets { get; set; } = new List<ItemSocketSyncPacket>();
         public List<RaftSyncPacket> Rafts { get; set; } = new List<RaftSyncPacket>();
+        public List<ShipDamageStatePacket> ShipDamageStates { get; set; } = new List<ShipDamageStatePacket>();
     }
 
     public sealed class ProbeStatePacket
@@ -227,6 +230,8 @@ namespace OWDirectMP.Shared
         public int RefBodyId { get; set; } = -1;
         public NetVec3 Position { get; set; }
         public NetQuat Rotation { get; set; } = NetQuat.Identity;
+        public NetQuat CameraRotation { get; set; } = NetQuat.Identity;
+        public bool LightActive { get; set; } = true;
     }
 
     public sealed class PlayerActionPacket
@@ -268,6 +273,15 @@ namespace OWDirectMP.Shared
     {
         public bool Matches { get; set; }
         public string ServerHash { get; set; } = string.Empty;
+    }
+
+    public enum AuthorityDomain : byte
+    {
+        World = 0,
+        Hazards = 1,
+        Quantum = 2,
+        Ship = 3,
+        Sector = 4
     }
 
     public sealed class AuthorityLeasePacket
