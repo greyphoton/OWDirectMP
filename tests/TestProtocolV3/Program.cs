@@ -451,6 +451,56 @@ class Program
                 throw new Exception("ProbeState upgrade mismatch");
             Console.WriteLine("[PASS] Bob received upgraded ProbeState with CameraRotation and LightActive");
 
+            // Test Phase 4: EyePhasePacket
+            var eyePhasePkt = new EyePhasePacket
+            {
+                PlayerId = 1,
+                Phase = EyeSequencePhase.Observatory,
+                SubPhaseData = 1,
+                ExtraData = "ObservatoryZoomOut"
+            };
+            byte[] eyeBytes = PacketSerializer.SerializeEyePhase(eyePhasePkt);
+            await stream1.WriteAsync(eyeBytes, 0, eyeBytes.Length);
+            var frameBobEye = await ReadNextOfTypeAsync(stream2, PacketType.EyePhase);
+            var recvEye = PacketSerializer.DeserializeEyePhase(frameBobEye.Payload);
+            if (recvEye.Phase != EyeSequencePhase.Observatory || recvEye.SubPhaseData != 1 || recvEye.ExtraData != "ObservatoryZoomOut")
+                throw new Exception("EyePhase mismatch");
+            Console.WriteLine("[PASS] Bob received EyePhase sync from Alice");
+
+            // Test Phase 4/5: AddonCustomMessagePacket (Targeted to Bob)
+            byte[] testPayload = new byte[] { 0xCA, 0xFE, 0xBA, 0xBE };
+            var customPkt = new AddonCustomMessagePacket
+            {
+                AddonName = "TestAddon",
+                MessageType = "TestPing",
+                SenderPlayerId = 1,
+                TargetPlayerId = 2,
+                Payload = testPayload
+            };
+            byte[] customBytes = PacketSerializer.SerializeAddonCustomMessage(customPkt);
+            await stream1.WriteAsync(customBytes, 0, customBytes.Length);
+            var frameBobCustom = await ReadNextOfTypeAsync(stream2, PacketType.AddonCustomMessage);
+            var recvCustom = PacketSerializer.DeserializeAddonCustomMessage(frameBobCustom.Payload);
+            if (recvCustom.AddonName != "TestAddon" || recvCustom.MessageType != "TestPing" || recvCustom.SenderPlayerId != 1 || recvCustom.Payload.Length != 4 || recvCustom.Payload[0] != 0xCA)
+                throw new Exception("AddonCustomMessage mismatch");
+            Console.WriteLine("[PASS] Bob received targeted AddonCustomMessage from Alice");
+
+            // Test Phase 5: Spatial Interest Management & Zero-Allocation Buffer
+            var spatialState1 = new PlayerStatePacket
+            {
+                PlayerId = 1,
+                RefBodyId = 2, // Same body (Timber Hearth)
+                Position = new NetVec3(10f, 20f, 30f),
+                Flags = PlayerStateFlags.FlashlightOn
+            };
+            byte[] spatialBytes1 = PacketSerializer.SerializePlayerState(spatialState1);
+            await stream1.WriteAsync(spatialBytes1, 0, spatialBytes1.Length);
+            var frameBobSpatial = await ReadNextOfTypeAsync(stream2, PacketType.PlayerState);
+            var recvSpatial = PacketSerializer.DeserializePlayerState(frameBobSpatial.Payload);
+            if (recvSpatial.PlayerId != 1 || recvSpatial.RefBodyId != 2)
+                throw new Exception("Spatial Interest same-sector delivery failed");
+            Console.WriteLine("[PASS] Spatial Interest Management delivered high-rate same-sector PlayerState");
+
             // Test All-Players-Dead automatic TimeLoopSync ForceRestart
             byte[] aliceDeadBytes = PacketSerializer.SerializePlayerState(new PlayerStatePacket { PlayerId = 1, RefBodyId = 2, Flags = PlayerStateFlags.IsDead });
             byte[] bobDeadAgainBytes = PacketSerializer.SerializePlayerState(new PlayerStatePacket { PlayerId = 2, RefBodyId = 2, Flags = PlayerStateFlags.IsDead });

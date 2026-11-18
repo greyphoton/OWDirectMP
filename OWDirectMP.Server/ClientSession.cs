@@ -24,6 +24,26 @@ public sealed class ClientSession : IAsyncDisposable
     public string WorldHash { get; private set; } = string.Empty;
     public EndPoint? RemoteEndPoint => _client.Client.RemoteEndPoint;
     public DateTime LastSeenUtc { get; private set; } = DateTime.UtcNow;
+    public int LastRefBodyId { get; set; } = -1;
+
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<uint, long> _lastSpatialSendTicks = new();
+
+    public bool ShouldSendSpatialUpdate(uint targetPlayerId, int targetRefBodyId, bool forceHighRate)
+    {
+        if (forceHighRate || LastRefBodyId <= 0 || targetRefBodyId <= 0 || LastRefBodyId == targetRefBodyId)
+            return true;
+
+        // Adaptive tick rate (10 Hz = 100ms) for targets located in distant/different sectors or celestial bodies
+        long nowTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+        long lastTicks = _lastSpatialSendTicks.GetOrAdd(targetPlayerId, 0);
+        double elapsedMs = (nowTicks - lastTicks) * 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+        if (elapsedMs >= 100.0)
+        {
+            _lastSpatialSendTicks[targetPlayerId] = nowTicks;
+            return true;
+        }
+        return false;
+    }
 
     public ClientSession(uint playerId, TcpClient client)
     {

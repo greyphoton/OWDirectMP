@@ -26,7 +26,8 @@ namespace OWDirectMP.Mod
             AstroObject.Name.VolcanicMoon,
             AstroObject.Name.SunStation,
             AstroObject.Name.MapSatellite,
-            AstroObject.Name.DreamWorld
+            AstroObject.Name.DreamWorld,
+            AstroObject.Name.Eye
         };
 
         private static readonly List<AstroObject> CachedBodies = new List<AstroObject>(16);
@@ -51,6 +52,13 @@ namespace OWDirectMP.Mod
 
         public static AstroObject? GetBestReference(Vector3 worldPos)
         {
+            if (LoadManager.GetCurrentScene() == OWScene.EyeOfTheUniverse)
+            {
+                AstroObject? eye = Locator.GetAstroObject(AstroObject.Name.Eye);
+                if (eye != null)
+                    return eye;
+            }
+
             if (!PlayerState.InDreamWorld())
             {
                 AstroObject? rw = Locator.GetAstroObject(AstroObject.Name.RingWorld);

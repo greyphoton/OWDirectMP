@@ -337,4 +337,32 @@ namespace OWDirectMP.Shared
         public NetVec3 Position { get; set; }
         public NetQuat Rotation { get; set; } = NetQuat.Identity;
     }
+
+    public enum EyeSequencePhase : byte
+    {
+        AboardVessel = 0,
+        WarpedToSurface = 1,
+        Observatory = 2,
+        ForestOfGalaxies = 3,
+        ForestIsDark = 4,
+        InstrumentHunt = 5,
+        JamSession = 6
+    }
+
+    public sealed class EyePhasePacket
+    {
+        public uint PlayerId { get; set; }
+        public EyeSequencePhase Phase { get; set; }
+        public int SubPhaseData { get; set; }
+        public string ExtraData { get; set; } = string.Empty;
+    }
+
+    public sealed class AddonCustomMessagePacket
+    {
+        public string AddonName { get; set; } = string.Empty;
+        public string MessageType { get; set; } = string.Empty;
+        public uint SenderPlayerId { get; set; }
+        public uint TargetPlayerId { get; set; }
+        public byte[] Payload { get; set; } = Array.Empty<byte>();
+    }
 }

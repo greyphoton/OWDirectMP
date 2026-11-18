@@ -74,6 +74,12 @@ namespace OWDirectMP.Mod
             ShipSystemsAndDamageSync.OnLocalShipDamageChanged += HandleLocalShipDamageChanged;
             HazardsSyncModule.OnLocalHazardEvent += HandleLocalHazardEvent;
             QuantumSyncModule.OnLocalQuantumStateChanged += HandleLocalQuantumStateChanged;
+            DreamWorldAndEyeModule.OnLocalEyePhaseChanged += HandleLocalEyePhaseChanged;
+            DreamWorldAndEyeModule.OnStatusMessageRequested += HandleStatusMessageRequested;
+            DreamWorldAndEyeModule.SetProviders(
+                () => _proxies.Values,
+                () => (_netClient != null && _netClient.IsConnected) ? (_proxies.Count + 1) : 1);
+            API = new OWDirectMPAPI(this);
             SharedWorldManager.OnLocalLoopRestarted += HandleLocalLoopRestarted;
 
             Configure(ModHelper.Config);
@@ -138,6 +144,11 @@ namespace OWDirectMP.Mod
             _hasServerLoopSync = false;
             _sentReadyStateForCurrentScene = false;
             RemotePlayerProxy.ClearLightPresets();
+            DreamWorldAndEyeModule.ResetState();
+            if (newScene == OWScene.EyeOfTheUniverse)
+            {
+                DreamWorldAndEyeModule.SetLocalEyePhase(EyeSequencePhase.AboardVessel);
+            }
 
             if (IsPlayableScene(newScene))
             {
@@ -683,6 +694,72 @@ namespace OWDirectMP.Mod
             _netClient.Send(PacketSerializer.SerializeQuantumState(pkt));
         }
 
+        private void HandleLocalEyePhaseChanged(EyePhasePacket pkt)
+        {
+            if (!_netClient.IsJoined)
+                return;
+
+            pkt.PlayerId = _netClient.LocalPlayerId;
+            _netClient.Send(PacketSerializer.SerializeEyePhase(pkt));
+        }
+
+        private void HandleStatusMessageRequested(string msg)
+        {
+            _menuUI?.AddToast(msg);
+            _menuUI?.AddChatLine($"* {msg}");
+        }
+
+        public static OWDirectMPAPI? API { get; private set; }
+        public override object GetApi() => API!;
+
+        public bool IsConnected => _netClient != null && _netClient.IsConnected;
+        public uint LocalPlayerId => _netClient != null ? _netClient.LocalPlayerId : 0;
+        public string LocalPlayerName => _playerName;
+        public bool IsHost => LocalPlayerId == 1;
+
+        public IReadOnlyList<uint> GetActivePlayerIds()
+        {
+            var list = new List<uint>(_proxies.Count + 1);
+            if (LocalPlayerId != 0) list.Add(LocalPlayerId);
+            foreach (var id in _proxies.Keys) list.Add(id);
+            return list;
+        }
+
+        public string GetActivePlayerName(uint playerId)
+        {
+            if (playerId == LocalPlayerId) return _playerName;
+            if (_proxies.TryGetValue(playerId, out var p)) return p.PlayerName;
+            return string.Empty;
+        }
+
+        public Vector3? GetActivePlayerPosition(uint playerId)
+        {
+            if (playerId == LocalPlayerId)
+            {
+                var pBody = Locator.GetPlayerBody();
+                return pBody != null ? pBody.GetPosition() : (Vector3?)null;
+            }
+            if (_proxies.TryGetValue(playerId, out var p) && p.PlayerTransform != null)
+            {
+                return p.PlayerTransform.position;
+            }
+            return null;
+        }
+
+        public void SendAddonCustomMessage(string addonName, string messageType, byte[] payload, uint targetPlayerId)
+        {
+            if (_netClient == null || !_netClient.IsConnected) return;
+            var pkt = new AddonCustomMessagePacket
+            {
+                AddonName = addonName,
+                MessageType = messageType,
+                SenderPlayerId = LocalPlayerId,
+                TargetPlayerId = targetPlayerId,
+                Payload = payload
+            };
+            _netClient.Send(PacketSerializer.SerializeAddonCustomMessage(pkt));
+        }
+
         private void HandleLocalLoopRestarted()
         {
             if (!_netClient.IsJoined || !_sharedLoopReset)
@@ -1138,6 +1215,7 @@ namespace OWDirectMP.Mod
             {
                 proxy.Update(dt);
             }
+            DreamWorldAndEyeModule.UpdateDreamWorldSleepingBodies();
 
             UpdateSpectatorCamera();
 
@@ -1579,6 +1657,7 @@ namespace OWDirectMP.Mod
                             _proxies[pj.PlayerId] = new RemotePlayerProxy(pj.PlayerId, pj.PlayerName, LogInfo);
                             _menuUI?.AddChatLine($"* {pj.PlayerName} joined the session.");
                             RefreshPlayerListUI();
+                            API?.RaisePlayerJoined(pj.PlayerId, pj.PlayerName);
                         }
                         break;
                     }
@@ -1592,6 +1671,7 @@ namespace OWDirectMP.Mod
                             proxy.Destroy();
                             _proxies.Remove(pl.PlayerId);
                             RefreshPlayerListUI();
+                            API?.RaisePlayerLeft(pl.PlayerId, pl.Reason);
                         }
                         break;
                     }
@@ -1631,6 +1711,7 @@ namespace OWDirectMP.Mod
                     {
                         var chat = (ChatMessagePacket)ev.Payload!;
                         _menuUI?.AddChatLine($"[{chat.SenderName}]: {chat.Text}");
+                        API?.RaiseChatMessage(chat.SenderName, chat.Text);
                         break;
                     }
 
@@ -1696,6 +1777,20 @@ namespace OWDirectMP.Mod
                     {
                         var quantum = (QuantumStatePacket)ev.Payload!;
                         QuantumSyncModule.ApplyQuantumState(quantum);
+                        break;
+                    }
+
+                    case NetEventType.EyePhase:
+                    {
+                        var eye = (EyePhasePacket)ev.Payload!;
+                        DreamWorldAndEyeModule.ApplyEyePhase(eye);
+                        break;
+                    }
+
+                    case NetEventType.AddonCustomMessage:
+                    {
+                        var custom = (AddonCustomMessagePacket)ev.Payload!;
+                        API?.DispatchIncomingAddonMessage(custom.AddonName, custom.MessageType, custom.SenderPlayerId, custom.Payload);
                         break;
                     }
 
@@ -2125,6 +2220,8 @@ namespace OWDirectMP.Mod
             ShipSystemsAndDamageSync.OnLocalShipDamageChanged -= HandleLocalShipDamageChanged;
             HazardsSyncModule.OnLocalHazardEvent -= HandleLocalHazardEvent;
             QuantumSyncModule.OnLocalQuantumStateChanged -= HandleLocalQuantumStateChanged;
+            DreamWorldAndEyeModule.OnLocalEyePhaseChanged -= HandleLocalEyePhaseChanged;
+            DreamWorldAndEyeModule.OnStatusMessageRequested -= HandleStatusMessageRequested;
             SharedWorldManager.OnLocalLoopRestarted -= HandleLocalLoopRestarted;
             LoadManager.OnCompleteSceneLoad -= OnSceneLoaded;
             ExitSpectatorMode();

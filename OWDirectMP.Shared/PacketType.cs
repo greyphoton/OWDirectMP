@@ -29,6 +29,8 @@ namespace OWDirectMP.Shared
         ItemCarryState = 25,
         ShipDamageState = 26,
         HazardEvent = 27,
-        QuantumState = 28
+        QuantumState = 28,
+        EyePhase = 29,
+        AddonCustomMessage = 30
     }
 }

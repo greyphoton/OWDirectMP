@@ -15,6 +15,7 @@ public sealed class GameServer
     private readonly ConcurrentDictionary<string, RaftSyncPacket> _raftStates = new();
     private readonly ConcurrentDictionary<uint, PassengerSyncPacket> _passengerStates = new();
     private readonly ConcurrentDictionary<string, GhostSyncPacket> _ghostStates = new();
+    private readonly ConcurrentDictionary<uint, EyePhasePacket> _playerEyePhases = new();
     private readonly HashSet<string> _revealedFacts = new(StringComparer.Ordinal);
     private readonly Dictionary<string, WorldObjectStatePacket> _objectStates = new(StringComparer.Ordinal);
     private readonly Dictionary<string, ItemSocketSyncPacket> _itemSockets = new(StringComparer.Ordinal);
@@ -155,6 +156,7 @@ public sealed class GameServer
         _passengerStates.Clear();
         _activeProbes.Clear();
         _ghostStates.Clear();
+        _playerEyePhases.Clear();
     }
 
     private void CheckAllPlayersDeadAndReset()
@@ -318,6 +320,11 @@ public sealed class GameServer
                         session.EnqueueSend(PacketSerializer.SerializeGhostSync(ghost));
                     }
 
+                    foreach (var eye in _playerEyePhases.Values)
+                    {
+                        session.EnqueueSend(PacketSerializer.SerializeEyePhase(eye));
+                    }
+
                     BroadcastToAll(PacketSerializer.SerializePlayerJoined(new PlayerJoinedPacket
                     {
                         PlayerId = session.PlayerId,
@@ -337,10 +344,26 @@ public sealed class GameServer
                     {
                         var state = PacketSerializer.DeserializePlayerState(pkt.Payload);
                         state.PlayerId = session.PlayerId;
+                        session.LastRefBodyId = state.RefBodyId;
                         bool nowDead = (state.Flags & PlayerStateFlags.IsDead) != 0;
                         bool prevDead = session.IsDead;
                         session.SetDead(nowDead);
-                        BroadcastToAll(PacketSerializer.SerializePlayerState(state), excludePlayerId: session.PlayerId);
+
+                        byte[] serializedPlayerState = PacketSerializer.SerializePlayerState(state);
+                        bool forceHighRate = (nowDead != prevDead);
+
+                        foreach (var kv in _sessions)
+                        {
+                            var target = kv.Value;
+                            if (!target.IsJoined || target.PlayerId == session.PlayerId)
+                                continue;
+
+                            if (session.ShouldSendSpatialUpdate(target.PlayerId, target.LastRefBodyId, forceHighRate))
+                            {
+                                target.EnqueueSend(serializedPlayerState);
+                            }
+                        }
+
                         if (nowDead && !prevDead)
                             CheckAllPlayersDeadAndReset();
                         break;
@@ -658,6 +681,32 @@ public sealed class GameServer
                         BroadcastToAll(PacketSerializer.SerializeQuantumState(quantum), excludePlayerId: session.PlayerId);
                         break;
                     }
+
+                    case PacketType.EyePhase:
+                    {
+                        var eye = PacketSerializer.DeserializeEyePhase(pkt.Payload);
+                        eye.PlayerId = session.PlayerId;
+                        _playerEyePhases[session.PlayerId] = eye;
+                        BroadcastToAll(PacketSerializer.SerializeEyePhase(eye), excludePlayerId: session.PlayerId);
+                        Log($"[Eye] Player #{session.PlayerId} phase -> {eye.Phase} (sub={eye.SubPhaseData}, extra='{eye.ExtraData}')");
+                        break;
+                    }
+
+                    case PacketType.AddonCustomMessage:
+                    {
+                        var custom = PacketSerializer.DeserializeAddonCustomMessage(pkt.Payload);
+                        custom.SenderPlayerId = session.PlayerId;
+                        byte[] payloadBytes = PacketSerializer.SerializeAddonCustomMessage(custom);
+                        if (custom.TargetPlayerId != 0 && custom.TargetPlayerId != uint.MaxValue && _sessions.TryGetValue(custom.TargetPlayerId, out var target) && target.IsJoined)
+                        {
+                            target.EnqueueSend(payloadBytes);
+                        }
+                        else
+                        {
+                            BroadcastToAll(payloadBytes, excludePlayerId: session.PlayerId);
+                        }
+                        break;
+                    }
                 }
             }
         }
@@ -810,6 +859,7 @@ public sealed class GameServer
             return;
 
         _activeProbes.TryRemove(session.PlayerId, out _);
+        _playerEyePhases.TryRemove(session.PlayerId, out _);
         if (_passengerStates.TryRemove(session.PlayerId, out var removedSelf) && removedSelf.IsPassenger)
         {
             removedSelf.IsPassenger = false;

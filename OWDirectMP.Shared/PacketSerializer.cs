@@ -636,6 +636,51 @@ namespace OWDirectMP.Shared
             Rotation = ReadQuat(r)
         });
 
+        public static byte[] SerializeEyePhase(EyePhasePacket pkt) => Frame(PacketType.EyePhase, w =>
+        {
+            w.Write(pkt.PlayerId);
+            w.Write((byte)pkt.Phase);
+            w.Write(pkt.SubPhaseData);
+            WriteString(w, pkt.ExtraData, 128);
+        });
+
+        public static EyePhasePacket DeserializeEyePhase(byte[] payload) => Read(payload, r => new EyePhasePacket
+        {
+            PlayerId = r.ReadUInt32(),
+            Phase = (EyeSequencePhase)r.ReadByte(),
+            SubPhaseData = r.ReadInt32(),
+            ExtraData = ReadString(r, 128)
+        });
+
+        public static byte[] SerializeAddonCustomMessage(AddonCustomMessagePacket pkt) => Frame(PacketType.AddonCustomMessage, w =>
+        {
+            WriteString(w, pkt.AddonName, 64);
+            WriteString(w, pkt.MessageType, 64);
+            w.Write(pkt.SenderPlayerId);
+            w.Write(pkt.TargetPlayerId);
+            int len = pkt.Payload?.Length ?? 0;
+            w.Write(len);
+            if (len > 0)
+                w.Write(pkt.Payload!, 0, len);
+        });
+
+        public static AddonCustomMessagePacket DeserializeAddonCustomMessage(byte[] payload) => Read(payload, r =>
+        {
+            var pkt = new AddonCustomMessagePacket
+            {
+                AddonName = ReadString(r, 64),
+                MessageType = ReadString(r, 64),
+                SenderPlayerId = r.ReadUInt32(),
+                TargetPlayerId = r.ReadUInt32()
+            };
+            int len = r.ReadInt32();
+            if (len > 0)
+            {
+                pkt.Payload = r.ReadBytes(len);
+            }
+            return pkt;
+        });
+
         private static void WriteWorldObject(BinaryWriter w, WorldObjectStatePacket obj)
         {
             w.Write((byte)obj.Kind);
@@ -656,19 +701,41 @@ namespace OWDirectMP.Shared
 
         // ── Framing ────────────────────────────────────────────────────────────
 
+        [ThreadStatic]
+        private static MemoryStream? s_cachedWriteStream;
+        [ThreadStatic]
+        private static BinaryWriter? s_cachedBinaryWriter;
+
         public static byte[] Frame(PacketType type, Action<BinaryWriter> writePayload)
         {
-            using var ms = new MemoryStream(64);
-            // Reserve 4 bytes for length prefix
-            ms.Position = 4;
-            using (var writer = new BinaryWriter(ms, Encoding.UTF8, leaveOpen: true))
+            var ms = s_cachedWriteStream;
+            if (ms == null)
             {
-                writer.Write((byte)type);
-                writePayload(writer);
+                ms = new MemoryStream(512);
+                s_cachedWriteStream = ms;
+            }
+            else
+            {
+                ms.SetLength(0);
             }
 
-            int bodyLength = (int)ms.Length - 4;
-            byte[] buffer = ms.ToArray();
+            // Reserve 4 bytes for length prefix
+            ms.Position = 4;
+            var writer = s_cachedBinaryWriter;
+            if (writer == null)
+            {
+                writer = new BinaryWriter(ms, Encoding.UTF8);
+                s_cachedBinaryWriter = writer;
+            }
+
+            writer.Write((byte)type);
+            writePayload(writer);
+            writer.Flush();
+
+            int totalLen = (int)ms.Length;
+            int bodyLength = totalLen - 4;
+            byte[] buffer = new byte[totalLen];
+            Buffer.BlockCopy(ms.GetBuffer(), 0, buffer, 0, totalLen);
             WriteInt32LittleEndian(buffer, 0, bodyLength);
             return buffer;
         }
@@ -747,7 +814,7 @@ namespace OWDirectMP.Shared
 
         private static T Read<T>(byte[] payload, Func<BinaryReader, T> readerFunc)
         {
-            using var ms = new MemoryStream(payload);
+            using var ms = new MemoryStream(payload, 0, payload.Length, writable: false, publiclyVisible: true);
             using var br = new BinaryReader(ms, Encoding.UTF8);
             return readerFunc(br);
         }

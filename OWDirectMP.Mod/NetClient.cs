@@ -35,7 +35,9 @@ namespace OWDirectMP.Mod
         ItemCarryState,
         ShipDamageState,
         HazardEvent,
-        QuantumState
+        QuantumState,
+        EyePhase,
+        AddonCustomMessage
     }
 
     public sealed class NetEvent
@@ -452,6 +454,22 @@ namespace OWDirectMP.Mod
                     {
                         Type = NetEventType.QuantumState,
                         Payload = PacketSerializer.DeserializeQuantumState(frame.Payload)
+                    });
+                    break;
+
+                case PacketType.EyePhase:
+                    _incoming.Enqueue(new NetEvent
+                    {
+                        Type = NetEventType.EyePhase,
+                        Payload = PacketSerializer.DeserializeEyePhase(frame.Payload)
+                    });
+                    break;
+
+                case PacketType.AddonCustomMessage:
+                    _incoming.Enqueue(new NetEvent
+                    {
+                        Type = NetEventType.AddonCustomMessage,
+                        Payload = PacketSerializer.DeserializeAddonCustomMessage(frame.Payload)
                     });
                     break;
 

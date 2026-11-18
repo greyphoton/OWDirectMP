@@ -651,6 +651,7 @@ namespace OWDirectMP.Mod
             HandheldToolsSync.Initialize(harmony);
             HazardsSyncModule.Initialize(harmony);
             QuantumSyncModule.Initialize(harmony);
+            DreamWorldAndEyeModule.Initialize(harmony);
             _harmonyApplied = true;
         }
 

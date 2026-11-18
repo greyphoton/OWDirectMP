@@ -306,6 +306,15 @@ namespace OWDirectMP.Mod
             RefreshToast();
         }
 
+        public void AddToast(string line)
+        {
+            if (string.IsNullOrEmpty(line)) return;
+            _toastLines.Add((line, Time.unscaledTime + 8f));
+            if (_toastLines.Count > 5)
+                _toastLines.RemoveAt(0);
+            RefreshToast();
+        }
+
         private void Update()
         {
             Keyboard? kb = Keyboard.current;
