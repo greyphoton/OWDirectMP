@@ -51,6 +51,8 @@ namespace OWDirectMP.Mod
         private bool _hasPendingTimeLoopApply;
         private uint _currentWorldAuthorityPlayerId;
         private bool _sentReadyStateForCurrentScene;
+        private uint _lastActiveShipPilotId;
+        private float _lastActiveShipPilotTime = -100f;
 
         private readonly List<GhostSyncPacket> _ghostSyncBuffer = new List<GhostSyncPacket>(16);
         private readonly List<NetEvent> _drainedEvents = new List<NetEvent>(64);
@@ -1812,7 +1814,11 @@ namespace OWDirectMP.Mod
             foreach (var p in _proxies.Values)
             {
                 if (p.IsAtFlightConsole)
+                {
+                    _lastActiveShipPilotId = p.PlayerId;
+                    _lastActiveShipPilotTime = Time.unscaledTime;
                     return true;
+                }
             }
             return false;
         }
@@ -1835,9 +1841,15 @@ namespace OWDirectMP.Mod
         private bool ShouldLocalSendShipState()
         {
             if (PlayerState.AtFlightConsole())
+            {
+                _lastActiveShipPilotId = _netClient.LocalPlayerId;
+                _lastActiveShipPilotTime = Time.unscaledTime;
                 return true;
+            }
             if (AnyRemoteAtFlightConsole())
                 return false;
+            if (_lastActiveShipPilotId != 0 && (Time.unscaledTime - _lastActiveShipPilotTime) < 1.5f)
+                return _lastActiveShipPilotId == _netClient.LocalPlayerId;
             return IsLowestConnectedPlayerId();
         }
 
@@ -1846,9 +1858,15 @@ namespace OWDirectMP.Mod
             if (PlayerState.AtFlightConsole())
                 return false;
             if (_proxies.TryGetValue(senderPlayerId, out var sender) && sender.IsAtFlightConsole)
+            {
+                _lastActiveShipPilotId = senderPlayerId;
+                _lastActiveShipPilotTime = Time.unscaledTime;
                 return true;
+            }
             if (AnyRemoteAtFlightConsole())
                 return false;
+            if (_lastActiveShipPilotId != 0 && (Time.unscaledTime - _lastActiveShipPilotTime) < 1.5f)
+                return _lastActiveShipPilotId == senderPlayerId;
             return !IsLowestConnectedPlayerId();
         }
 

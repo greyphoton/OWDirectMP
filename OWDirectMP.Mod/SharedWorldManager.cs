@@ -122,7 +122,11 @@ namespace OWDirectMP.Mod
         private static readonly FieldInfo? HatchClosedQuatField = AccessTools.Field(typeof(HatchController), "_hatchClosedQuaternion");
         private static readonly FieldInfo? HatchOpenedQuatField = AccessTools.Field(typeof(HatchController), "_hatchOpenedQuaternion");
         private static readonly FieldInfo? HatchInteractVolField = AccessTools.Field(typeof(HatchController), "_interactVolume");
+        private static readonly FieldInfo? InteractZonePlayerCamField = AccessTools.Field(typeof(InteractZone), "_playerCam");
+        private static readonly FieldInfo? InteractZoneFocusedField = AccessTools.Field(typeof(InteractZone), "_focused");
         private static readonly FieldInfo? InteractReceiverOwColliderField = AccessTools.Field(typeof(InteractReceiver), "_owCollider");
+        private static readonly FieldInfo? DreamWorldLastUsedRaftProjField = AccessTools.Field(typeof(DreamWorldController), "_lastUsedRaftProjector");
+        private static readonly FieldInfo? DreamRaftProjField = AccessTools.Field(typeof(DreamRaftProjector), "_dreamRaftProjection");
 
         private static readonly MethodInfo? GhostElevCallUp = AccessTools.Method(typeof(AbstractGhostElevatorInterface), "CallOnUpEvent");
         private static readonly MethodInfo? GhostElevCallDown = AccessTools.Method(typeof(AbstractGhostElevatorInterface), "CallOnDownEvent");
@@ -321,7 +325,11 @@ namespace OWDirectMP.Mod
         private static bool _isBuckledToShip;
         private static ShipStatePacket? _remoteShipPacket;
         private static float _lastRemoteShipTime = -100f;
+        private static float _lastShipForcePosTime = -100f;
         private static bool _shipForcesDisabled;
+        private static InteractZone? _shipHatchInteractZone;
+        private static HatchController? _shipHatchController;
+        private static ShipTractorBeamSwitch? _shipTractorBeamSwitch;
 
         private static bool _harmonyApplied;
         private static bool _cachesBuilt;
@@ -330,7 +338,7 @@ namespace OWDirectMP.Mod
         private static float _inputFadeRestoreTimer;
         private static bool _suppressBlowOutAudio;
 
-        private const float RemoteRaftSyncTimeout = 0.55f;
+        private const float RemoteRaftSyncTimeout = 1.8f;
         private static readonly Dictionary<int, float> _nativeSensorIlluminatedTime = new Dictionary<int, float>();
         private static readonly HashSet<int> _remotelyDrivenRaftBodies = new HashSet<int>();
         private static readonly Dictionary<int, float> _recentlySyncedRaftBodies = new Dictionary<int, float>();
@@ -341,7 +349,7 @@ namespace OWDirectMP.Mod
         public static bool SuppressNetworkSend { get; private set; }
         public static bool IsLocalSpectating { get; set; }
         public static bool IsSharedLoopRestarting { get; set; }
-        public static bool IsRemotePlayerPilotingShip => _remoteShipPacket != null && (Time.unscaledTime - _lastRemoteShipTime < 0.65f);
+        public static bool IsRemotePlayerPilotingShip => _remoteShipPacket != null && (Time.unscaledTime - _lastRemoteShipTime < 1.2f);
         public static bool IsBuckledToSharedShip => _isBuckledToShip && _sharedShipAttachPoint != null && PlayerState.IsAttached();
         public static PlayerAttachPoint? SharedShipAttachPoint => _sharedShipAttachPoint;
 
@@ -934,6 +942,7 @@ namespace OWDirectMP.Mod
 
         public static void UnbuckleFromSharedShip()
         {
+            SetWarpInvincible(1.5f);
             try
             {
                 if (_sharedShipAttachPoint != null && _sharedShipAttachPoint.enabled)
@@ -947,6 +956,14 @@ namespace OWDirectMP.Mod
                         playerTf.SetParent(null);
                     Locator.GetPlayerBody()?.MakeNonKinematic();
                     PlayerStateAttachedField?.SetValue(null, false);
+                }
+
+                OWRigidbody? shipBody = Locator.GetShipBody();
+                OWRigidbody? playerBody = Locator.GetPlayerBody();
+                if (shipBody != null && playerBody != null)
+                {
+                    playerBody.SetVelocity(shipBody.GetPointVelocity(playerBody.GetPosition()));
+                    Physics.SyncTransforms();
                 }
             }
             catch { }
@@ -1082,8 +1099,16 @@ namespace OWDirectMP.Mod
                 return;
 
             Vector3 worldVel = AstroSyncHelper.ToWorldVelocityAtPoint(refBody, lv, targetPos);
-            float distSq = (targetPos - shipBody.GetPosition()).sqrMagnitude;
-            float angleDiff = Quaternion.Angle(shipBody.GetRotation(), worldRot);
+            Vector3 localAngVel = new Vector3(_remoteShipPacket.AngularVelocity.X, _remoteShipPacket.AngularVelocity.Y, _remoteShipPacket.AngularVelocity.Z);
+            OWRigidbody? anchorOwRb = refBody.GetOWRigidbody();
+            Vector3 anchorAngVel = anchorOwRb != null ? anchorOwRb.GetAngularVelocity() : Vector3.zero;
+            Vector3 worldAngVel = anchorAngVel + worldRot * localAngVel;
+
+            Vector3 prevPos = shipBody.GetPosition();
+            Quaternion prevRot = shipBody.GetRotation();
+            Vector3 posErr = targetPos - prevPos;
+            float distSq = posErr.sqrMagnitude;
+            float angleDiff = Quaternion.Angle(prevRot, worldRot);
             if (distSq > 225f || angleDiff > 15f)
                 SuppressShipImpactDamage(2.0f);
 
@@ -1106,57 +1131,141 @@ namespace OWDirectMP.Mod
                 return;
             }
 
-            // Deadzone against micro-jitter when nearly stationary
-            if (distSq < 0.0009f && angleDiff < 0.25f && lv.sqrMagnitude < 0.02f)
-                return;
-
             if (!_shipForcesDisabled)
                 SetShipForcesEnabled(shipBody, false);
-
-            float lerpT = Mathf.Clamp01(dt * 16f);
-            Vector3 nextPos = distSq > 225f ? targetPos : Vector3.Lerp(shipBody.GetPosition(), targetPos, lerpT);
-            Quaternion nextRot = distSq > 225f ? worldRot : Quaternion.Slerp(shipBody.GetRotation(), worldRot, lerpT);
-
-            OWRigidbody? playerBody = Locator.GetPlayerBody();
-            bool carryUnattachedPlayer = false;
-            if (playerBody != null && !PlayerState.IsAttached())
-            {
-                if (PlayerState.IsInsideShip())
-                {
-                    carryUnattachedPlayer = true;
-                }
-                else
-                {
-                    Vector3 shipLocal = shipBody.transform.InverseTransformPoint(playerBody.GetPosition());
-                    carryUnattachedPlayer = Mathf.Abs(shipLocal.x) < 2.2f && Mathf.Abs(shipLocal.y) < 2.2f && shipLocal.z > -3.2f && shipLocal.z < 2.6f;
-                }
-            }
-
-            Vector3 relPos = Vector3.zero;
-            Quaternion relRot = Quaternion.identity;
-            Vector3 relVel = Vector3.zero;
-            if (carryUnattachedPlayer && playerBody != null)
-            {
-                relPos = shipBody.transform.InverseTransformPoint(playerBody.GetPosition());
-                relRot = Quaternion.Inverse(shipBody.transform.rotation) * playerBody.GetRotation();
-                relVel = playerBody.GetVelocity() - shipBody.GetVelocity();
-            }
 
             if (shipBody.IsSuspended())
                 shipBody.Unsuspend();
 
-            shipBody.SetPosition(nextPos);
-            shipBody.SetRotation(nextRot);
-            shipBody.SetVelocity(worldVel);
-            Physics.SyncTransforms();
-
-            if (carryUnattachedPlayer && playerBody != null)
+            // If remote ship is inside The Stranger (RingWorld), keep RingWorld cloak & sector volumes updated on passenger/ship
+            if (_remoteShipPacket.RefBodyId == (int)AstroObject.Name.RingWorld && refBody != null)
             {
-                playerBody.SetPosition(shipBody.transform.TransformPoint(relPos));
-                playerBody.SetRotation(shipBody.transform.rotation * relRot);
-                playerBody.SetVelocity(worldVel + relVel);
-                Physics.SyncTransforms();
+                EnsureRingWorldDetectorsEntered(refBody, shipBody, targetPos);
             }
+
+            OWRigidbody? playerBody = Locator.GetPlayerBody();
+            bool shouldMovePlayer = IsBuckledToSharedShip || PlayerState.IsInsideShip();
+            if (!shouldMovePlayer && playerBody != null && !PlayerState.IsAttached())
+            {
+                Vector3 shipLocal = shipBody.transform.InverseTransformPoint(playerBody.GetPosition());
+                shouldMovePlayer = Mathf.Abs(shipLocal.x) < 2.2f && Mathf.Abs(shipLocal.y) < 2.2f && shipLocal.z > -3.2f && shipLocal.z < 2.6f;
+            }
+
+            bool forceRepositionNow = distSq > 25f || angleDiff > 25f;
+            if (!forceRepositionNow && (!shouldMovePlayer || (Time.unscaledTime - _lastShipForcePosTime >= 1.0f && (distSq > 0.04f || angleDiff > 1.5f))))
+            {
+                forceRepositionNow = !shouldMovePlayer ? (distSq > 0.25f || angleDiff > 5f) : true;
+            }
+
+            if (forceRepositionNow)
+            {
+                _lastShipForcePosTime = Time.unscaledTime;
+
+                if (shouldMovePlayer && playerBody != null && !PlayerState.IsAttached())
+                {
+                    Vector3 relPos = shipBody.transform.InverseTransformPoint(playerBody.GetPosition());
+                    Quaternion relRot = Quaternion.Inverse(shipBody.transform.rotation) * playerBody.GetRotation();
+                    Vector3 relVel = playerBody.GetVelocity() - shipBody.GetVelocity();
+
+                    shipBody.transform.position = targetPos;
+                    shipBody.transform.rotation = worldRot;
+
+                    playerBody.SetPosition(shipBody.transform.TransformPoint(relPos));
+                    playerBody.SetRotation(shipBody.transform.rotation * relRot);
+                    playerBody.SetVelocity(worldVel + relVel);
+                    Physics.SyncTransforms();
+                }
+                else
+                {
+                    shipBody.transform.position = targetPos;
+                    shipBody.transform.rotation = worldRot;
+                    if (shouldMovePlayer && PlayerState.IsAttached())
+                    {
+                        if (playerBody != null)
+                            playerBody.SetVelocity(worldVel);
+                        Physics.SyncTransforms();
+                        GlobalMessenger.FireEvent("PlayerRepositioned");
+                    }
+                    else
+                    {
+                        Physics.SyncTransforms();
+                    }
+                }
+            }
+
+            // Smooth velocity + angular velocity tracking (prevents buckled passenger jitter, fallouts, and high-speed impact deaths)
+            float followTau = Mathf.Max(dt * 8f, 0.16f);
+            Vector3 velCorrection = Vector3.ClampMagnitude(posErr / followTau, 12f);
+            shipBody.SetVelocity(worldVel + velCorrection);
+
+            Quaternion deltaRot = worldRot * Quaternion.Inverse(shipBody.transform.rotation);
+            deltaRot.ToAngleAxis(out float angleDeg, out Vector3 axis);
+            if (angleDeg > 180f) angleDeg -= 360f;
+            Vector3 angCorrection = Vector3.zero;
+            if (axis.sqrMagnitude > 0.0001f && Mathf.Abs(angleDeg) > 0.05f)
+            {
+                float angSpeed = Mathf.Clamp(angleDeg * Mathf.Deg2Rad / followTau, -3.5f, 3.5f);
+                angCorrection = axis.normalized * angSpeed;
+            }
+            Vector3 desiredShipAngVel = worldAngVel + angCorrection;
+            shipBody.SetAngularVelocity(desiredShipAngVel);
+            OWRigidbodyCurrentAngVelField?.SetValue(shipBody, desiredShipAngVel);
+        }
+
+        private static float _lastRingWorldCheckTime = -100f;
+        private static void EnsureRingWorldDetectorsEntered(AstroObject rw, OWRigidbody shipBody, Vector3 shipPos)
+        {
+            if (Time.unscaledTime - _lastRingWorldCheckTime < 0.5f)
+                return;
+            _lastRingWorldCheckTime = Time.unscaledTime;
+
+            try
+            {
+                GameObject? playerDet = Locator.GetPlayerDetector();
+                GameObject? camDet = Locator.GetPlayerCameraDetector();
+                GameObject? shipDet = Locator.GetShipDetector();
+
+                OWTriggerVolume? rootVol = rw.GetRootSector()?.GetTriggerVolume();
+                if (rootVol != null)
+                {
+                    if (playerDet != null) rootVol.AddObjectToVolume(playerDet);
+                    if (camDet != null) rootVol.AddObjectToVolume(camDet);
+                    if (shipDet != null) rootVol.AddObjectToVolume(shipDet);
+                }
+
+                float distSq = (rw.transform.position - shipPos).sqrMagnitude;
+                if (distSq < 490000f) // within 700m (cloak sphere)
+                {
+                    CloakFieldController? cfc = Locator.GetCloakFieldController();
+                    if (cfc != null)
+                    {
+                        var cloakVol = AccessTools.Field(typeof(CloakFieldController), "_cloakSphereVolume")?.GetValue(cfc) as OWTriggerVolume;
+                        if (cloakVol != null)
+                        {
+                            if (playerDet != null) cloakVol.AddObjectToVolume(playerDet);
+                            if (camDet != null) cloakVol.AddObjectToVolume(camDet);
+                            if (shipDet != null) cloakVol.AddObjectToVolume(shipDet);
+                        }
+                    }
+
+                    RingWorldController? rwc = Locator.GetRingWorldController();
+                    if (rwc != null && !rwc.isPlayerInside && (IsBuckledToSharedShip || PlayerState.IsInsideShip()))
+                    {
+                        Vector3 localShip = rw.transform.InverseTransformPoint(shipPos);
+                        if (Mathf.Abs(localShip.y) < 340f && (localShip.x * localShip.x + localShip.z * localShip.z) < 176400f)
+                        {
+                            var insideVol = AccessTools.Field(typeof(RingWorldController), "_insideRingWorldVolume")?.GetValue(rwc) as OWTriggerVolume;
+                            if (insideVol != null)
+                            {
+                                if (playerDet != null) insideVol.AddObjectToVolume(playerDet);
+                                if (camDet != null) insideVol.AddObjectToVolume(camDet);
+                                if (shipDet != null) insideVol.AddObjectToVolume(shipDet);
+                            }
+                        }
+                    }
+                }
+            }
+            catch { }
         }
 
         public static void RebuildWorldCaches()
@@ -1329,16 +1438,37 @@ namespace OWDirectMP.Mod
                     RegisterInCache(_torchProjectors, tp.transform, tp);
             }
 
+            _shipHatchController = null;
+            _shipHatchInteractZone = null;
+            _shipTractorBeamSwitch = null;
+
             foreach (var hatch in Resources.FindObjectsOfTypeAll<HatchController>())
             {
                 if (hatch != null && hatch.gameObject.scene.IsValid())
+                {
                     RegisterInCache(_shipHatches, hatch.transform, hatch);
+                    if (_shipHatchController == null)
+                    {
+                        _shipHatchController = hatch;
+                        _shipHatchInteractZone = hatch.GetComponent<InteractZone>() ?? (HatchInteractVolField?.GetValue(hatch) as InteractZone);
+                        var sphereShape = hatch.GetComponent<SphereShape>();
+                        if (sphereShape != null)
+                        {
+                            sphereShape.radius = 2.5f;
+                            sphereShape.center = new Vector3(0f, 0f, 1f);
+                        }
+                    }
+                }
             }
 
             foreach (var tb in Resources.FindObjectsOfTypeAll<ShipTractorBeamSwitch>())
             {
                 if (tb != null && tb.gameObject.scene.IsValid())
+                {
                     RegisterInCache(_tractorBeams, tb.transform, tb);
+                    if (_shipTractorBeamSwitch == null)
+                        _shipTractorBeamSwitch = tb;
+                }
             }
 
             foreach (var ge in Resources.FindObjectsOfTypeAll<AbstractGhostElevatorInterface>())
@@ -2132,10 +2262,17 @@ namespace OWDirectMP.Mod
                     case WorldObjectKind.ShipTractorBeam:
                         if (TryFind(_tractorBeams, obj.ObjectPath, out ShipTractorBeamSwitch? tb) && tb != null)
                         {
+                            // Never force-activate upward tractor beam while the local player is still inside/buckled in the ship;
+                            // doing so blasts them back up and prevents them from dropping out the hatch.
                             if (obj.StateValue == 1)
-                                tb.ActivateTractorBeam();
+                            {
+                                if (!PlayerState.IsInsideShip() && !IsBuckledToSharedShip && !PlayerState.AtFlightConsole())
+                                    tb.ActivateTractorBeam();
+                            }
                             else
+                            {
                                 tb.DeactivateTractorBeam();
+                            }
                         }
                         break;
 
@@ -2761,14 +2898,14 @@ namespace OWDirectMP.Mod
                     if (p == null || p.IsDead || p.IsInShip || p.IsAtFlightConsole || p.IsPassengerOnShip)
                         continue;
 
-                    if (!p.IsOnRaft)
-                        continue;
-
                     if (!p.TryGetPlayerWorldLocation(out Vector3 pWorldPos, out _, out _))
                         continue;
 
                     float distSq = (pWorldPos - raftPos).sqrMagnitude;
-                    if (distSq > 64f) // within 8m of raft
+                    bool closeToRaft = distSq <= 196f; // within 14m (covers fast moving river/dream rafts)
+                    if (!p.IsOnRaft && distSq > 25f)
+                        continue;
+                    if (!closeToRaft)
                         continue;
 
                     anyRemoteOnRaft = true;
@@ -2799,19 +2936,20 @@ namespace OWDirectMP.Mod
             }
             else if (anyRemoteOnRaft)
             {
-                // Preserve incumbent ownership while riding cleanly; yield if incoming stream exists and we didn't own,
-                // or break simultaneous dual-broadcast ties deterministically by lowest LocalPlayerId.
-                if (wasLocalOwned && !hasFreshRemoteSync)
+                if (wasLocalOwned && (!hasFreshRemoteSync || LocalPlayerId < minRemoteOnRaftId))
                     owns = true;
-                else if (hasFreshRemoteSync && !wasLocalOwned)
+                else if (hasFreshRemoteSync)
                     owns = false;
                 else
                     owns = LocalPlayerId != 0 && LocalPlayerId < minRemoteOnRaftId;
             }
+            else if (hasFreshRemoteSync && !wasLocalOwned)
+            {
+                // Avoid fighting an active remote owner on minor proxy flag/position lag
+                owns = false;
+            }
             else
             {
-                // Local player is the only player on this raft: claim physics immediately even if non-riding
-                // bystanders are swimming/standing on shore within 8m.
                 owns = true;
             }
 
@@ -3297,6 +3435,15 @@ namespace OWDirectMP.Mod
             return false;
         }
 
+        private static bool IsPlayerProtectedForShipPhysics()
+        {
+            if (IsBuckledToSharedShip)
+                return true;
+            if (IsRemotePlayerPilotingShip && !PlayerState.AtFlightConsole() && PlayerState.IsInsideShip())
+                return true;
+            return false;
+        }
+
         [HarmonyPatch(typeof(ImpactSensor), "OnCollisionEnter")]
         private static class ImpactSensorCollisionPatch
         {
@@ -3304,9 +3451,9 @@ namespace OWDirectMP.Mod
             {
                 if (_warpInvincibleTimer > 0f)
                     return false;
-                if (_shipForcesDisabled && IsRemotePlayerPilotingShip && !PlayerState.AtFlightConsole())
+                if ((_shipForcesDisabled && IsRemotePlayerPilotingShip && !PlayerState.AtFlightConsole()) || IsPlayerProtectedForShipPhysics())
                 {
-                    if (PlayerState.IsInsideShip())
+                    if (PlayerState.IsInsideShip() || IsBuckledToSharedShip)
                         return false;
                     OWRigidbody? shipBody = Locator.GetShipBody();
                     if (shipBody != null && __instance != null && __instance.transform.IsChildOf(shipBody.transform))
@@ -3328,7 +3475,7 @@ namespace OWDirectMP.Mod
                 if (!(bool)HighSpeedSensorIsPlayerField.GetValue(__instance))
                     return true;
 
-                if (_warpInvincibleTimer > 0f || IsPlayerProtectedForRaftPhysics())
+                if (_warpInvincibleTimer > 0f || IsPlayerProtectedForRaftPhysics() || IsPlayerProtectedForShipPhysics())
                 {
                     // Prevent a previously queued _dieNextUpdate from firing once the grace window expires.
                     HighSpeedSensorDieNextUpdateField?.SetValue(__instance, false);
@@ -3344,7 +3491,7 @@ namespace OWDirectMP.Mod
         {
             private static bool Prefix(ImpactData impact)
             {
-                if (_warpInvincibleTimer > 0f || IsPlayerProtectedForRaftPhysics() || IsImpactDataFromProtectedRaft(impact))
+                if (_warpInvincibleTimer > 0f || IsPlayerProtectedForRaftPhysics() || IsPlayerProtectedForShipPhysics() || IsImpactDataFromProtectedRaft(impact))
                     return false;
                 return true;
             }
@@ -3355,7 +3502,7 @@ namespace OWDirectMP.Mod
         {
             private static bool Prefix(ImpactData impactData)
             {
-                if (_warpInvincibleTimer > 0f || IsPlayerProtectedForRaftPhysics() || IsImpactDataFromProtectedRaft(impactData))
+                if (_warpInvincibleTimer > 0f || IsPlayerProtectedForRaftPhysics() || IsPlayerProtectedForShipPhysics() || IsImpactDataFromProtectedRaft(impactData))
                     return false;
                 return true;
             }
@@ -3382,7 +3529,7 @@ namespace OWDirectMP.Mod
                     return false;
                 if (_warpInvincibleTimer > 0f && (deathType == DeathType.Impact || deathType == DeathType.Default || deathType == DeathType.Crushed))
                     return false;
-                if (IsPlayerProtectedForRaftPhysics() &&
+                if ((IsPlayerProtectedForRaftPhysics() || IsPlayerProtectedForShipPhysics()) &&
                     (deathType == DeathType.Impact || deathType == DeathType.Crushed))
                     return false;
                 return true;
@@ -3481,6 +3628,49 @@ namespace OWDirectMP.Mod
                 OWRigidbody? rBody = GetDreamRaftBody(__instance);
                 if (rBody != null && _remotelyDrivenRaftBodies.Contains(rBody.GetInstanceID()))
                     return false;
+                return true;
+            }
+        }
+
+        [HarmonyPatch(typeof(DreamWorldController), nameof(DreamWorldController.ExtinguishDreamRaft))]
+        private static class DreamWorldExtinguishRaftPatch
+        {
+            private static bool Prefix(DreamWorldController __instance)
+            {
+                if (__instance == null || !PlayerState.InDreamWorld())
+                    return true;
+
+                try
+                {
+                    if (DreamWorldLastUsedRaftProjField?.GetValue(__instance) is DreamRaftProjector proj &&
+                        DreamRaftProjField?.GetValue(proj) is GameObject projGo)
+                    {
+                        var dRaft = projGo.GetComponent<DreamRaftController>();
+                        if (dRaft != null)
+                        {
+                            string raftPath = GetStableDreamRaftId(dRaft);
+                            if (_remoteRaftStates.TryGetValue(raftPath, out var st) &&
+                                (Time.unscaledTime - st.LastReceiveTime < RemoteRaftSyncTimeout))
+                            {
+                                return false;
+                            }
+
+                            Vector3 raftPos = dRaft.transform.position;
+                            var proxies = RemotePlayerProxy.ActiveProxies;
+                            for (int i = 0; i < proxies.Count; i++)
+                            {
+                                var p = proxies[i];
+                                if (p != null && !p.IsDead && p.TryGetPlayerWorldLocation(out Vector3 pPos, out _, out _) &&
+                                    (pPos - raftPos).sqrMagnitude < 225f)
+                                {
+                                    return false;
+                                }
+                            }
+                        }
+                    }
+                }
+                catch { }
+
                 return true;
             }
         }
@@ -3933,6 +4123,18 @@ namespace OWDirectMP.Mod
         [HarmonyPatch(typeof(RaftCarrier), "OnEntry")]
         private static class RaftCarrierOnEntryPatch
         {
+            private static bool Prefix(GameObject hitObj)
+            {
+                if (!SuppressNetworkSend && hitObj != null && hitObj.CompareTag("RaftDetector"))
+                {
+                    var raft = hitObj.GetComponentInParent<RaftController>();
+                    var raftBody = raft != null ? raft.GetBody() : null;
+                    if (raftBody != null && _remotelyDrivenRaftBodies.Contains(raftBody.GetInstanceID()))
+                        return false;
+                }
+                return true;
+            }
+
             private static void Postfix(RaftCarrier __instance, GameObject hitObj) => NotifyRaftCarrierEntry(__instance, hitObj);
         }
 
@@ -4125,16 +4327,69 @@ namespace OWDirectMP.Mod
                         if (HatchOpenTimeField != null && HatchTimeSinceRotField != null)
                             HatchTimeSinceRotField.SetValue(__instance, (float)HatchOpenTimeField.GetValue(__instance));
                         __instance.enabled = false;
+                        EnsureHatchInteractReady(__instance, closed: true);
                     }
                 }
+            }
+        }
+
+        [HarmonyPatch(typeof(HatchController), "OnPressInteract")]
+        private static class HatchPressInteractPatch
+        {
+            private static void Prefix(HatchController __instance)
+            {
+                if (__instance == null)
+                    return;
+
+                if (!PlayerState.IsInsideShip() && _shipTractorBeamSwitch != null)
+                {
+                    // Activate upward tractor beam LOCALLY ONLY for the exterior player climbing in;
+                    // do not broadcast ActivateTractorBeam globally so passengers inside aren't trapped.
+                    RunSuppressed(() => _shipTractorBeamSwitch.ActivateTractorBeam());
+                }
+            }
+        }
+
+        [HarmonyPatch]
+        private static class InteractZoneUpdatePatch
+        {
+            [HarmonyReversePatch]
+            [HarmonyPatch(typeof(SingleInteractionVolume), "UpdateInteractVolume")]
+            private static void SingleInteractionVolumeUpdateStub(SingleInteractionVolume instance)
+            {
+                // Stub replaced by Harmony reverse patch
+            }
+
+            [HarmonyPrefix]
+            [HarmonyPatch(typeof(InteractZone), "UpdateInteractVolume")]
+            private static bool Prefix(InteractZone __instance)
+            {
+                if (__instance == null || _shipHatchInteractZone == null || __instance != _shipHatchInteractZone)
+                    return true;
+
+                var cam = InteractZonePlayerCamField?.GetValue(__instance) as OWCamera ?? Locator.GetPlayerCamera();
+                if (cam == null)
+                    return true;
+
+                float angle = 2f * Vector3.Angle(cam.transform.forward, __instance.transform.forward);
+                bool focused = PlayerState.IsInsideShip() ? angle <= 80f : angle >= 280f;
+                InteractZoneFocusedField?.SetValue(__instance, focused);
+                SingleInteractionVolumeUpdateStub(__instance);
+                return false;
             }
         }
 
         [HarmonyPatch(typeof(ShipTractorBeamSwitch), nameof(ShipTractorBeamSwitch.ActivateTractorBeam))]
         private static class TractorBeamActivatePatch
         {
-            private static void Postfix(ShipTractorBeamSwitch __instance) =>
-                NotifyObject(__instance, WorldObjectKind.ShipTractorBeam, 1);
+            private static bool Prefix(ShipTractorBeamSwitch __instance)
+            {
+                // If local player is currently inside/buckled in ship and NOT explicitly opening hatch from outside,
+                // prevent remote exit triggers from activating upward tractor beam and trapping local player inside.
+                if (SuppressNetworkSend && (PlayerState.IsInsideShip() || IsBuckledToSharedShip || PlayerState.AtFlightConsole()))
+                    return false;
+                return true;
+            }
         }
 
         [HarmonyPatch(typeof(ShipTractorBeamSwitch), nameof(ShipTractorBeamSwitch.DeactivateTractorBeam))]

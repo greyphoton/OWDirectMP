@@ -62,9 +62,11 @@ namespace OWDirectMP.Mod
             if (!PlayerState.InDreamWorld())
             {
                 AstroObject? rw = Locator.GetAstroObject(AstroObject.Name.RingWorld);
-                if (rw != null && (rw.transform.position - worldPos).sqrMagnitude < 250000f)
+                if (rw != null)
                 {
-                    return rw;
+                    float distSq = (rw.transform.position - worldPos).sqrMagnitude;
+                    if (distSq < 1000000f || PlayerState.InCloakingField())
+                        return rw;
                 }
             }
 
